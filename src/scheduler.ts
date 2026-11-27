@@ -1,0 +1,519 @@
+import { getPlatformConfig, mapCoachesToZones, resolveDirection } from './mapping.js';
+import {
+  fetchLiveAtStation,
+  fetchLiveTrain,
+  fetchRecentTrainHistoryCoaches,
+  fetchTrainInfo,
+  getApiHealth,
+  toRailKitDateDDMMYYYY,
+} from './railkit.js';
+import { getSimulatedTrainsForStation } from './simulator.js';
+import type {
+  DisplayBoardState,
+  RawCoachInput,
+  ScheduleStage,
+  StationConfig,
+  TrainBoardItem,
+} from './types.js';
+
+function getCurrentIstHHMM(): { totalMinutes: number; formatted: string } {
+  const ist = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
+  const hh = ist.getUTCHours();
+  const mm = ist.getUTCMinutes();
+  const ss = ist.getUTCSeconds();
+  return {
+    totalMinutes: hh * 60 + mm,
+    formatted: `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`,
+  };
+}
+
+function parseHHMMToMinutes(timeStr?: string): number | null {
+  if (!timeStr) return null;
+  const m = /(\d{1,2}):(\d{2})/.exec(timeStr);
+  if (!m) return null;
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  if (hh > 23 || mm > 59) return null;
+  return hh * 60 + mm;
+}
+
+function parseDelayMinutes(
+  raw: unknown,
+  scheduledStr?: string,
+  actualStr?: string,
+  delayedFlag?: boolean
+): number {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return Math.max(0, Math.round(raw));
+  }
+  if (typeof raw === 'string') {
+    const s = raw.trim();
+    if (!s || /^(on\s*time|right\s*time|rt)$/i.test(s)) {
+      return 0;
+    }
+    // Matches "04:13 Hrs.", "04:13", "01:05 hrs"
+    const hmColon = /(\d{1,2}):(\d{2})/.exec(s);
+    if (hmColon) {
+      return Number(hmColon[1]) * 60 + Number(hmColon[2]);
+    }
+    // Matches "4h 13m" or "4 hr 13 min"
+    const hmWords = /(\d+)\s*h(?:r|rs|our|ours)?\s*(?:(\d+)\s*m)?/i.exec(s);
+    if (hmWords) {
+      return Number(hmWords[1]) * 60 + Number(hmWords[2] || 0);
+    }
+    const num = /(\d+)/.exec(s);
+    if (num) return Number(num[1]);
+  }
+  if (delayedFlag && scheduledStr && actualStr) {
+    const sch = parseHHMMToMinutes(scheduledStr);
+    const act = parseHHMMToMinutes(actualStr);
+    if (sch !== null && act !== null) {
+      let diff = act - sch;
+      if (diff < 0) diff += 1440;
+      if (diff > 0 && diff < 720) return diff;
+    }
+  }
+  return 0;
+}
+
+function computeEtaMinutes(expectedTimeStr?: string, nowMinutesOverride?: number): number | null {
+  const targetMin = parseHHMMToMinutes(expectedTimeStr);
+  if (targetMin === null) return null;
+  const nowMin = nowMinutesOverride ?? getCurrentIstHHMM().totalMinutes;
+  let diff = targetMin - nowMin;
+  // Handle midnight wrap (e.g., now 23:45, train at 00:15 => +30 min; now 00:05, train 23:55 => -10 min)
+  if (diff < -720) diff += 1440;
+  if (diff > 720) diff -= 1440;
+  return diff;
+}
+
+function classifyStage(etaMinutes: number | null, cancelled: boolean): ScheduleStage {
+  if (cancelled) {
+    if (etaMinutes !== null && (etaMinutes > 60 || etaMinutes < -10)) return 'MONITORED';
+    return etaMinutes === null ? 'MONITORED' : 'CANCELLED';
+  }
+  if (etaMinutes === null) return 'MONITORED';
+  if (etaMinutes <= 10 && etaMinutes >= -10) return 'PRIORITY';
+  if (etaMinutes <= 15 && etaMinutes > 10) return 'APPROACHING';
+  if (etaMinutes <= 60 && etaMinutes > 15) return 'UPCOMING';
+  return 'MONITORED';
+}
+
+function extractCoachesAtStation(liveTrainData: any, stationCode: string): RawCoachInput[] {
+  if (!liveTrainData) return [];
+
+  if (Array.isArray(liveTrainData.coachPositionTimeline) && liveTrainData.coachPositionTimeline.length > 0) {
+    const timelineStations = Array.isArray(liveTrainData.timeline) ? liveTrainData.timeline : [];
+    const targetIdx = timelineStations.findIndex(
+      (s: any) => String(s.stationCode || '').toUpperCase() === stationCode.toUpperCase()
+    );
+    let chosen = liveTrainData.coachPositionTimeline[0]?.coachPosition;
+    for (const entry of liveTrainData.coachPositionTimeline) {
+      const entryIdx = timelineStations.findIndex(
+        (s: any) => String(s.stationCode || '').toUpperCase() === String(entry.fromStationCode || '').toUpperCase()
+      );
+      if (targetIdx === -1 || entryIdx === -1 || entryIdx <= targetIdx) {
+        if (Array.isArray(entry.coachPosition) && entry.coachPosition.length > 0) {
+          chosen = entry.coachPosition;
+        }
+      }
+    }
+    if (Array.isArray(chosen) && chosen.length > 0) return chosen;
+  }
+
+  if (Array.isArray(liveTrainData.coachPosition)) {
+    return liveTrainData.coachPosition;
+  }
+  return [];
+}
+
+let lastNearestEtaByStation = new Map<string, number | null>();
+
+export async function buildDisplayBoardState(config: StationConfig): Promise<DisplayBoardState> {
+  const ist = getCurrentIstHHMM();
+  const testClockMinutes = parseHHMMToMinutes(config.devTestClockHHMM || undefined);
+  const effectiveNowMin = testClockMinutes ?? ist.totalMinutes;
+  const effectiveClockStr =
+    testClockMinutes !== null && config.devTestClockHHMM
+      ? `${config.devTestClockHHMM}:00 (TEST)`
+      : ist.formatted;
+
+  if (config.demoMode === 'SIMULATED') {
+    const simTrains = getSimulatedTrainsForStation(config);
+    const items: TrainBoardItem[] = simTrains.map((t) => {
+      const stage = classifyStage(t.etaOffsetMinutes, t.cancelled);
+      const { direction, source: dirSource } = resolveDirection(t.trainNo, t.routeCodes, config);
+      const pf = getPlatformConfig(t.platform, config);
+      const { zones, mappedCoaches, exceedsPlatform } = mapCoachesToZones(t.coachPosition, direction, pf);
+      return {
+        trainNo: t.trainNo,
+        trainName: t.trainName,
+        trainNameHindi: t.trainNameHindi,
+        source: t.source,
+        sourceName: t.sourceName,
+        dest: t.dest,
+        destName: t.destName,
+        trainType: t.trainType,
+        scheduledArrival: t.scheduledArrival,
+        expectedArrival: t.expectedArrival,
+        delayMinutes: t.delayMinutes,
+        etaMinutes: t.etaOffsetMinutes,
+        platform: t.platform || pf.platformNo,
+        cancelled: t.cancelled,
+        stage,
+        direction,
+        directionSource: dirSource,
+        engineSideLabel:
+          direction === 'UP'
+            ? config.upTowardsLabel
+            : direction === 'DOWN'
+              ? config.downTowardsLabel
+              : 'Unverified',
+        coachSource: mappedCoaches.length > 0 ? 'LIVE_API' : 'UNAVAILABLE',
+        statusNote: t.statusNote,
+        lastUpdate: `${ist.formatted} IST (Simulated)`,
+        zones,
+        mappedCoaches,
+        exceedsPlatform,
+        platformLengthM: pf.lengthM,
+        upOffsetM: pf.upOffsetM,
+        downOffsetM: pf.downOffsetM,
+      };
+    });
+
+    const filteredUpcoming =
+      config.windowMode === 'STRICT_60_15_10'
+        ? items.filter((i) => i.stage !== 'MONITORED')
+        : items;
+
+    const strictPriority = filteredUpcoming.filter((i) => i.stage === 'PRIORITY' && !i.cancelled);
+    const isPreviewFallback = strictPriority.length === 0 && filteredUpcoming.length > 0;
+    const priorityTrains =
+      strictPriority.length > 0
+        ? strictPriority
+        : config.windowMode === 'PREVIEW_ALL' && filteredUpcoming[0]
+          ? [filteredUpcoming[0]]
+          : [];
+
+    const health = getApiHealth();
+    return {
+      generatedAt: new Date().toISOString(),
+      istTime: ist.formatted,
+      station: {
+        code: config.stationCode,
+        name: config.stationName,
+        nameHindi: config.stationNameHindi,
+        zoneCode: config.zoneCode,
+        division: config.division,
+        upTowardsLabel: config.upTowardsLabel,
+        downTowardsLabel: config.downTowardsLabel,
+      },
+      mode: 'SIMULATED',
+      windowMode: config.windowMode,
+      rotationSeconds: config.rotationSeconds,
+      languageIntervalSeconds: config.languageIntervalSeconds || 8,
+      announcementText: config.announcementText,
+      apiHealth: {
+        ...health,
+        status: 'SIMULATED',
+      },
+      upcomingTrains: filteredUpcoming,
+      priorityTrains,
+      isPreviewFallback,
+    };
+  }
+
+  // Adaptive TTL for liveAtStation based on nearest active train ETA
+  const prevNearest = lastNearestEtaByStation.get(config.stationCode) ?? null;
+  let liveTtlMs = 10 * 60 * 1000;
+  if (prevNearest !== null && prevNearest <= 20) {
+    liveTtlMs = 2 * 60 * 1000;
+  } else if (prevNearest !== null && prevNearest <= 60) {
+    liveTtlMs = 5 * 60 * 1000;
+  }
+
+  const liveStation = await fetchLiveAtStation(config.stationCode, 8, liveTtlMs);
+  const rawTrains: any[] = Array.isArray(liveStation?.trains) ? liveStation.trains : [];
+
+  // Pre-compute ETAs and limit per-train detail fetches to top 2 approaching trains
+  const preSorted = [...rawTrains].sort((a, b) => {
+    const ea = computeEtaMinutes(
+      String(a.arrival?.actual || a.departure?.actual || ''),
+      effectiveNowMin
+    );
+    const eb = computeEtaMinutes(
+      String(b.arrival?.actual || b.departure?.actual || ''),
+      effectiveNowMin
+    );
+    if (ea === null && eb === null) return 0;
+    if (ea === null) return 1;
+    if (eb === null) return -1;
+    return ea - eb;
+  });
+
+  const nearestEta =
+    preSorted.length > 0
+      ? computeEtaMinutes(
+          String(preSorted[0].arrival?.actual || preSorted[0].departure?.actual || ''),
+          effectiveNowMin
+        )
+      : null;
+  lastNearestEtaByStation.set(config.stationCode, nearestEta);
+
+  const enriched: TrainBoardItem[] = await Promise.all(
+    preSorted.slice(0, 12).map(async (t, idx) => {
+      const trainNo = String(t.trainNo || '').trim();
+      const expectedArrival = String(t.arrival?.actual || t.departure?.actual || '--:--');
+      const scheduledArrival = String(t.arrival?.scheduled || t.departure?.scheduled || '--:--');
+      const cancelled = Boolean(t.cancelled);
+      let delayMinutes = parseDelayMinutes(
+        t.arrival?.delay ?? t.departure?.delay,
+        scheduledArrival,
+        expectedArrival,
+        Boolean(t.arrival?.delayed ?? t.departure?.delayed)
+      );
+      const etaMinutes = computeEtaMinutes(
+        cancelled ? scheduledArrival : expectedArrival,
+        effectiveNowMin
+      );
+      const stage = classifyStage(etaMinutes, cancelled);
+      const configuredStop = config.stoppingTrains.find((st) => st.trainNo === trainNo);
+      const rawPf = String(t.platform || configuredStop?.defaultPlatform || '1').replace(
+        /[^\dA-Za-z]/g,
+        ''
+      );
+      const platformNo = rawPf || '1';
+      const pf = getPlatformConfig(platformNo, config);
+
+      // Fetch live train tracking + route for trains within 120m
+      let liveTrain: any = null;
+      let routeCodes: string[] = [];
+      let trainNameHindi: string | undefined;
+
+      const shouldFetchDetails =
+        /^\d{5}$/.test(trainNo) &&
+        ((config.windowMode === 'PREVIEW_ALL' && idx === 0) ||
+          (idx < 2 && (etaMinutes === null || etaMinutes <= 120)));
+
+      if (shouldFetchDetails) {
+        const journeyDate = toRailKitDateDDMMYYYY(t.runDate);
+        liveTrain = await fetchLiveTrain(trainNo, journeyDate);
+        if (liveTrain) {
+          trainNameHindi = liveTrain.trainNameHindi;
+          if (Array.isArray(liveTrain.timeline)) {
+            routeCodes = liveTrain.timeline
+              .map((pt: any) => String(pt.stationCode || '').toUpperCase())
+              .filter(Boolean);
+            const gtwStop = liveTrain.timeline.find(
+              (pt: any) => String(pt.stationCode || '').toUpperCase() === config.stationCode.toUpperCase()
+            );
+            if (delayMinutes === 0 && gtwStop?.arrival?.delay) {
+              delayMinutes = parseDelayMinutes(gtwStop.arrival.delay, scheduledArrival, expectedArrival, true);
+            }
+          }
+        }
+        if (routeCodes.length === 0 && !config.trainDirections[trainNo]) {
+          const info = await fetchTrainInfo(trainNo);
+          if (Array.isArray(info?.route)) {
+            routeCodes = info.route
+              .map((pt: any) => String(pt.stnCode || '').toUpperCase())
+              .filter(Boolean);
+          }
+        }
+      }
+
+      const { direction, source: dirSource } = resolveDirection(trainNo, routeCodes, config);
+
+      let rawCoaches = extractCoachesAtStation(liveTrain, config.stationCode);
+      let coachSource: TrainBoardItem['coachSource'] =
+        rawCoaches.length > 0 ? 'LIVE_API' : 'UNAVAILABLE';
+
+      // If today's live tracking doesn't have coachPosition yet (e.g. train yet to start),
+      // use the most recent completed run's real coach composition from RailKit Train History.
+      if (rawCoaches.length === 0 && shouldFetchDetails) {
+        const hist = await fetchRecentTrainHistoryCoaches(trainNo);
+        if (Array.isArray(hist?.coachPosition) && hist.coachPosition.length > 0) {
+          rawCoaches = hist.coachPosition;
+          coachSource = 'HISTORY_API';
+        }
+      }
+
+      if (rawCoaches.length === 0 && config.customRakes[trainNo]?.length) {
+        rawCoaches = config.customRakes[trainNo].map((label, idx) => ({
+          type: label,
+          number: label,
+          position: String(idx),
+        }));
+        coachSource = 'CONFIGURED_RAKE';
+      }
+
+      const { zones, mappedCoaches, exceedsPlatform } = mapCoachesToZones(
+        rawCoaches,
+        direction,
+        pf,
+        t.trainType
+      );
+
+      return {
+        trainNo,
+        trainName: String(t.trainName || liveTrain?.trainName || 'TRAIN'),
+        trainNameHindi,
+        source: String(t.source || ''),
+        sourceName: String(t.sourceName || ''),
+        dest: String(t.dest || ''),
+        destName: String(t.destName || ''),
+        trainType: t.trainType,
+        scheduledArrival,
+        expectedArrival,
+        delayMinutes,
+        etaMinutes,
+        platform: platformNo || pf.platformNo,
+        cancelled,
+        stage,
+        direction,
+        directionSource: dirSource,
+        engineSideLabel:
+          direction === 'UP'
+            ? config.upTowardsLabel
+            : direction === 'DOWN'
+              ? config.downTowardsLabel
+              : 'Unverified',
+        coachSource,
+        statusNote: liveTrain?.statusNote,
+        lastUpdate: liveTrain?.lastUpdate,
+        zones,
+        mappedCoaches,
+        exceedsPlatform,
+        platformLengthM: pf.lengthM,
+        upOffsetM: pf.upOffsetM,
+        downOffsetM: pf.downOffsetM,
+      };
+    })
+  );
+
+  // Apply Dev Test Train override (if active in Setup for testing Zone display anytime)
+  if (config.devTestTrain && config.devTestTrain.trainNo) {
+    const ov = config.devTestTrain;
+    const ovEta = computeEtaMinutes(ov.expectedArrival, effectiveNowMin);
+    const ovStage = classifyStage(ovEta, false);
+    const pf = getPlatformConfig(ov.platform, config);
+    const existingIdx = enriched.findIndex((item) => item.trainNo === ov.trainNo);
+    const existingItem = existingIdx >= 0 ? enriched[existingIdx] : null;
+
+    let rawOverrideCoaches: RawCoachInput[] = [];
+    let ovCoachSource: TrainBoardItem['coachSource'] = 'UNAVAILABLE';
+
+    if (ov.coaches && ov.coaches.length > 0) {
+      rawOverrideCoaches = ov.coaches.map((label, i) => ({
+        type: label,
+        number: label,
+        position: String(i),
+      }));
+      ovCoachSource = 'CONFIGURED_RAKE';
+    } else if (existingItem && existingItem.mappedCoaches.length > 0) {
+      rawOverrideCoaches = existingItem.mappedCoaches.map((c, i) => ({
+        type: c.coachClass,
+        number: c.label,
+        position: String(i),
+      }));
+      ovCoachSource = existingItem.coachSource;
+    } else if (/^\d{5}$/.test(ov.trainNo)) {
+      const hist = await fetchRecentTrainHistoryCoaches(ov.trainNo);
+      if (Array.isArray(hist?.coachPosition) && hist.coachPosition.length > 0) {
+        rawOverrideCoaches = hist.coachPosition;
+        ovCoachSource = 'HISTORY_API';
+      }
+    }
+
+    const { zones, mappedCoaches, exceedsPlatform } = mapCoachesToZones(
+      rawOverrideCoaches,
+      ov.direction,
+      pf,
+      existingItem?.trainType
+    );
+
+    const testItem: TrainBoardItem = {
+      trainNo: ov.trainNo,
+      trainName: ov.trainName || existingItem?.trainName || `TEST TRAIN ${ov.trainNo}`,
+      trainNameHindi: existingItem?.trainNameHindi,
+      source: existingItem?.source || '',
+      sourceName: existingItem?.sourceName || '',
+      dest: existingItem?.dest || '',
+      destName: existingItem?.destName || '',
+      trainType: existingItem?.trainType,
+      scheduledArrival: existingItem?.scheduledArrival || ov.expectedArrival,
+      expectedArrival: ov.expectedArrival,
+      delayMinutes: ov.delayMinutes ?? existingItem?.delayMinutes ?? 0,
+      etaMinutes: ovEta,
+      platform: ov.platform || pf.platformNo,
+      cancelled: false,
+      stage: ovStage,
+      direction: ov.direction,
+      directionSource: 'VERIFIED_CONFIG',
+      engineSideLabel:
+        ov.direction === 'UP' ? config.upTowardsLabel : config.downTowardsLabel,
+      coachSource: ovCoachSource,
+      statusNote: 'Dev Test Override',
+      lastUpdate: effectiveClockStr,
+      zones,
+      mappedCoaches,
+      exceedsPlatform,
+      platformLengthM: pf.lengthM,
+      upOffsetM: pf.upOffsetM,
+      downOffsetM: pf.downOffsetM,
+    };
+
+    if (existingIdx >= 0) {
+      enriched[existingIdx] = testItem;
+    } else {
+      enriched.unshift(testItem);
+    }
+  }
+
+  // Sort by ETA ascending (nulls last)
+  enriched.sort((a, b) => {
+    if (a.etaMinutes === null && b.etaMinutes === null) return 0;
+    if (a.etaMinutes === null) return 1;
+    if (b.etaMinutes === null) return -1;
+    return a.etaMinutes - b.etaMinutes;
+  });
+
+  // Always show upcoming trains list (sorted by ETA); only Zone Guidance waits for <= 10 min in strict mode
+  const upcomingTrains = enriched.filter((t) => t.etaMinutes === null || t.etaMinutes >= -10);
+
+  const strictPriority = upcomingTrains.filter((t) => t.stage === 'PRIORITY' && !t.cancelled);
+  const isPreviewFallback =
+    strictPriority.length === 0 &&
+    config.windowMode === 'PREVIEW_ALL' &&
+    upcomingTrains.some((t) => !t.cancelled);
+
+  const priorityTrains =
+    strictPriority.length > 0
+      ? strictPriority
+      : isPreviewFallback
+        ? [upcomingTrains.find((t) => !t.cancelled)!]
+        : [];
+
+  return {
+    generatedAt: new Date().toISOString(),
+    istTime: effectiveClockStr,
+    station: {
+      code: config.stationCode,
+      name: config.stationName,
+      nameHindi: config.stationNameHindi,
+      zoneCode: config.zoneCode,
+      division: config.division,
+      upTowardsLabel: config.upTowardsLabel,
+      downTowardsLabel: config.downTowardsLabel,
+    },
+    mode: 'LIVE',
+    windowMode: config.windowMode,
+    rotationSeconds: config.rotationSeconds,
+    languageIntervalSeconds: config.languageIntervalSeconds || 8,
+    announcementText: config.announcementText,
+    apiHealth: getApiHealth(),
+    upcomingTrains,
+    priorityTrains,
+    isPreviewFallback,
+  };
+}
