@@ -9,6 +9,7 @@ import {
   stationByCode,
   stationsByName,
   trackTrain,
+  trackTrainV2,
   trainTimetableAtStation,
 } from 'railkit';
 import {
@@ -400,9 +401,18 @@ export async function fetchTrainInfo(trainNumber: string) {
 export async function fetchLiveTrain(trainNumber: string, dateDDMMYYYY: string) {
   const no = trainNumber.trim();
   if (!/^\d{5}$/.test(no)) return null;
-  // Coach composition is stable per run date; cache for 3 hours to save quota
+  // V1 used primarily for coachPosition & Hindi metadata; cache 3 hours
   return cachedCall<any>(`track:${no}:${dateDDMMYYYY}`, 3 * 60 * 60 * 1000, () =>
     trackTrain(no, dateDDMMYYYY)
+  );
+}
+
+export async function fetchLiveTrainV2(trainNumber: string, dateDDMMYYYY: string) {
+  const no = trainNumber.trim();
+  if (!/^\d{5}$/.test(no)) return null;
+  // V2 (WIMT-backed) gives live GPS-accurate ETA & delay; cache 3 minutes for imminent trains
+  return cachedCall<any>(`trackv2:${no}:${dateDDMMYYYY}`, 3 * 60 * 1000, () =>
+    trackTrainV2(no, dateDDMMYYYY)
   );
 }
 

@@ -2,6 +2,7 @@ import { getPlatformConfig, mapCoachesToZones, resolveDirection } from './mappin
 import {
   fetchLiveAtStation,
   fetchLiveTrain,
+  fetchLiveTrainV2,
   fetchRecentTrainHistoryCoaches,
   fetchTrainInfo,
   getApiHealth,
@@ -25,6 +26,12 @@ function getCurrentIstHHMM(): { totalMinutes: number; formatted: string } {
     totalMinutes: hh * 60 + mm,
     formatted: `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`,
   };
+}
+
+function extractHHMM(raw?: string): string | null {
+  if (!raw) return null;
+  const m = /(\d{1,2}:\d{2})/.exec(raw);
+  return m ? m[1].padStart(5, '0') : null;
 }
 
 function parseHHMMToMinutes(timeStr?: string): number | null {
@@ -263,7 +270,7 @@ export async function buildDisplayBoardState(config: StationConfig): Promise<Dis
   const enriched: TrainBoardItem[] = await Promise.all(
     preSorted.slice(0, 12).map(async (t, idx) => {
       const trainNo = String(t.trainNo || '').trim();
-      const expectedArrival = String(t.arrival?.actual || t.departure?.actual || '--:--');
+      let expectedArrival = String(t.arrival?.actual || t.departure?.actual || '--:--');
       const scheduledArrival = String(t.arrival?.scheduled || t.departure?.scheduled || '--:--');
       const cancelled = Boolean(t.cancelled);
       let delayMinutes = parseDelayMinutes(
@@ -272,21 +279,20 @@ export async function buildDisplayBoardState(config: StationConfig): Promise<Dis
         expectedArrival,
         Boolean(t.arrival?.delayed ?? t.departure?.delayed)
       );
-      const etaMinutes = computeEtaMinutes(
+      let etaMinutes = computeEtaMinutes(
         cancelled ? scheduledArrival : expectedArrival,
         effectiveNowMin
       );
-      const stage = classifyStage(etaMinutes, cancelled);
       const configuredStop = config.stoppingTrains.find((st) => st.trainNo === trainNo);
-      const rawPf = String(t.platform || configuredStop?.defaultPlatform || '1').replace(
+      let rawPf = String(t.platform || configuredStop?.defaultPlatform || '1').replace(
         /[^\dA-Za-z]/g,
         ''
       );
-      const platformNo = rawPf || '1';
-      const pf = getPlatformConfig(platformNo, config);
+      let platformNo = rawPf || '1';
 
-      // Fetch live train tracking + route for trains within 120m
+      // Fetch live train tracking + route for top approaching trains
       let liveTrain: any = null;
+      let liveTrainV2: any = null;
       let routeCodes: string[] = [];
       let trainNameHindi: string | undefined;
 
@@ -295,9 +301,22 @@ export async function buildDisplayBoardState(config: StationConfig): Promise<Dis
         ((config.windowMode === 'PREVIEW_ALL' && idx === 0) ||
           (idx < 2 && (etaMinutes === null || etaMinutes <= 120)));
 
-      if (shouldFetchDetails) {
+      const shouldFetchV2Live =
+        !cancelled &&
+        /^\d{5}$/.test(trainNo) &&
+        idx < 2 &&
+        etaMinutes !== null &&
+        etaMinutes <= 60;
+
+      if (shouldFetchDetails || shouldFetchV2Live) {
         const journeyDate = toRailKitDateDDMMYYYY(t.runDate);
-        liveTrain = await fetchLiveTrain(trainNo, journeyDate);
+        const [v1Res, v2Res] = await Promise.all([
+          shouldFetchDetails ? fetchLiveTrain(trainNo, journeyDate) : Promise.resolve(null),
+          shouldFetchV2Live ? fetchLiveTrainV2(trainNo, journeyDate) : Promise.resolve(null),
+        ]);
+        liveTrain = v1Res;
+        liveTrainV2 = v2Res;
+
         if (liveTrain) {
           trainNameHindi = liveTrain.trainNameHindi;
           if (Array.isArray(liveTrain.timeline)) {
@@ -305,13 +324,56 @@ export async function buildDisplayBoardState(config: StationConfig): Promise<Dis
               .map((pt: any) => String(pt.stationCode || '').toUpperCase())
               .filter(Boolean);
             const gtwStop = liveTrain.timeline.find(
-              (pt: any) => String(pt.stationCode || '').toUpperCase() === config.stationCode.toUpperCase()
+              (pt: any) =>
+                String(pt.stationCode || '').toUpperCase() === config.stationCode.toUpperCase()
             );
             if (delayMinutes === 0 && gtwStop?.arrival?.delay) {
-              delayMinutes = parseDelayMinutes(gtwStop.arrival.delay, scheduledArrival, expectedArrival, true);
+              delayMinutes = parseDelayMinutes(
+                gtwStop.arrival.delay,
+                scheduledArrival,
+                expectedArrival,
+                true
+              );
             }
           }
         }
+
+        // Prefer V2 (WIMT live GPS) for real-time ETA, delay, and platform when available
+        if (liveTrainV2 && Array.isArray(liveTrainV2.route)) {
+          if (routeCodes.length === 0) {
+            routeCodes = liveTrainV2.route
+              .map((pt: any) => String(pt.stnCode || pt.stationCode || '').toUpperCase())
+              .filter(Boolean);
+          }
+          const v2Stop = liveTrainV2.route.find(
+            (pt: any) =>
+              String(pt.stnCode || pt.stationCode || '').toUpperCase() ===
+              config.stationCode.toUpperCase()
+          );
+          if (v2Stop) {
+            const v2Actual = extractHHMM(v2Stop.arrival?.actual || v2Stop.departure?.actual);
+            if (v2Actual) {
+              expectedArrival = v2Actual;
+              etaMinutes =
+                v2Stop.status === 'passed'
+                  ? -15
+                  : computeEtaMinutes(expectedArrival, effectiveNowMin);
+            }
+            if (typeof v2Stop.arrival?.delay === 'number' && Number.isFinite(v2Stop.arrival.delay)) {
+              delayMinutes = Math.max(0, Math.round(v2Stop.arrival.delay));
+            } else if (
+              typeof v2Stop.departure?.delay === 'number' &&
+              Number.isFinite(v2Stop.departure.delay)
+            ) {
+              delayMinutes = Math.max(0, Math.round(v2Stop.departure.delay));
+            }
+            const v2Pf = String(v2Stop.platform || '').replace(/[^\dA-Za-z]/g, '');
+            if (v2Pf) {
+              platformNo = v2Pf;
+            }
+          }
+        }
+
         if (routeCodes.length === 0 && !config.trainDirections[trainNo]) {
           const info = await fetchTrainInfo(trainNo);
           if (Array.isArray(info?.route)) {
@@ -321,6 +383,9 @@ export async function buildDisplayBoardState(config: StationConfig): Promise<Dis
           }
         }
       }
+
+      const stage = classifyStage(etaMinutes, cancelled);
+      const pf = getPlatformConfig(platformNo, config);
 
       const { direction, source: dirSource } = resolveDirection(trainNo, routeCodes, config);
 
@@ -379,8 +444,8 @@ export async function buildDisplayBoardState(config: StationConfig): Promise<Dis
               ? config.downTowardsLabel
               : 'Unverified',
         coachSource,
-        statusNote: liveTrain?.statusNote,
-        lastUpdate: liveTrain?.lastUpdate,
+        statusNote: liveTrainV2?.statusText || liveTrain?.statusNote,
+        lastUpdate: liveTrainV2?.lastUpdatedAt || liveTrain?.lastUpdate,
         zones,
         mappedCoaches,
         exceedsPlatform,
