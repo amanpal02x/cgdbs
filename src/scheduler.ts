@@ -94,11 +94,17 @@ function computeEtaMinutes(expectedTimeStr?: string, nowMinutesOverride?: number
   return diff;
 }
 
-function classifyStage(etaMinutes: number | null, cancelled: boolean): ScheduleStage {
+function classifyStage(
+  etaMinutes: number | null,
+  cancelled: boolean,
+  liveStatus?: TrainBoardItem['liveStatus']
+): ScheduleStage {
   if (cancelled) {
     if (etaMinutes !== null && (etaMinutes > 60 || etaMinutes < -10)) return 'MONITORED';
     return etaMinutes === null ? 'MONITORED' : 'CANCELLED';
   }
+  if (liveStatus === 'DEPARTED') return 'DEPARTED';
+  if (liveStatus === 'ARRIVED') return 'PRIORITY';
   if (etaMinutes === null) return 'MONITORED';
   if (etaMinutes <= 10 && etaMinutes >= -10) return 'PRIORITY';
   if (etaMinutes <= 15 && etaMinutes > 10) return 'APPROACHING';
@@ -295,6 +301,9 @@ export async function buildDisplayBoardState(config: StationConfig): Promise<Dis
       let liveTrainV2: any = null;
       let routeCodes: string[] = [];
       let trainNameHindi: string | undefined;
+      let liveStatus: TrainBoardItem['liveStatus'] = 'UPCOMING';
+      let v1TargetStop: any = null;
+      let v2TargetStop: any = null;
 
       const shouldFetchDetails =
         /^\d{5}$/.test(trainNo) &&
@@ -323,13 +332,16 @@ export async function buildDisplayBoardState(config: StationConfig): Promise<Dis
             routeCodes = liveTrain.timeline
               .map((pt: any) => String(pt.stationCode || '').toUpperCase())
               .filter(Boolean);
-            const gtwStop = liveTrain.timeline.find(
+            v1TargetStop = liveTrain.timeline.find(
               (pt: any) =>
                 String(pt.stationCode || '').toUpperCase() === config.stationCode.toUpperCase()
             );
-            if (delayMinutes === 0 && gtwStop?.arrival?.delay) {
+            const v1StopStatus = String(v1TargetStop?.status || '').toLowerCase();
+            if (v1StopStatus === 'current') liveStatus = 'ARRIVED';
+            else if (v1StopStatus === 'passed') liveStatus = 'DEPARTED';
+            if (delayMinutes === 0 && v1TargetStop?.arrival?.delay) {
               delayMinutes = parseDelayMinutes(
-                gtwStop.arrival.delay,
+                v1TargetStop.arrival.delay,
                 scheduledArrival,
                 expectedArrival,
                 true
@@ -338,40 +350,91 @@ export async function buildDisplayBoardState(config: StationConfig): Promise<Dis
           }
         }
 
-        // Prefer V2 (WIMT live GPS) for real-time ETA, delay, and platform when available
+        // Prefer V2 (WIMT live GPS) for real-time ETA, delay, arrival/departure status, and platform
         if (liveTrainV2 && Array.isArray(liveTrainV2.route)) {
           if (routeCodes.length === 0) {
             routeCodes = liveTrainV2.route
               .map((pt: any) => String(pt.stnCode || pt.stationCode || '').toUpperCase())
               .filter(Boolean);
           }
-          const v2Stop = liveTrainV2.route.find(
+          const v2Idx = liveTrainV2.route.findIndex(
             (pt: any) =>
               String(pt.stnCode || pt.stationCode || '').toUpperCase() ===
               config.stationCode.toUpperCase()
           );
-          if (v2Stop) {
-            const v2Actual = extractHHMM(v2Stop.arrival?.actual || v2Stop.departure?.actual);
+          v2TargetStop = v2Idx >= 0 ? liveTrainV2.route[v2Idx] : null;
+          if (v2TargetStop) {
+            const v2Status = String(v2TargetStop.status || '').toLowerCase();
+            const v2TripEnded = String(liveTrainV2.status || '').toLowerCase() === 'end';
+            const hasLaterProgressed = liveTrainV2.route
+              .slice(v2Idx + 1)
+              .some((pt: any) =>
+                ['at-station', 'departed', 'passed', 'arrived'].includes(
+                  String(pt.status || '').toLowerCase()
+                )
+              );
+
+            if (v2Status === 'at-station') {
+              liveStatus = 'ARRIVED';
+            } else if (
+              v2Status === 'departed' ||
+              v2Status === 'passed' ||
+              (v2Status === 'arrived' && (v2TripEnded || hasLaterProgressed))
+            ) {
+              liveStatus = 'DEPARTED';
+            } else if (v2Status === 'arrived') {
+              const depMin = computeEtaMinutes(
+                extractHHMM(v2TargetStop.departure?.actual) ?? undefined,
+                effectiveNowMin
+              );
+              liveStatus = depMin !== null && depMin < -1 ? 'DEPARTED' : 'ARRIVED';
+            } else if (v2Status === 'upcoming') {
+              liveStatus = 'UPCOMING';
+            }
+
+            const v2Actual = extractHHMM(
+              v2TargetStop.arrival?.actual || v2TargetStop.departure?.actual
+            );
             if (v2Actual) {
               expectedArrival = v2Actual;
+            }
+            if (liveStatus === 'ARRIVED') {
+              const computed = computeEtaMinutes(expectedArrival, effectiveNowMin);
               etaMinutes =
-                v2Stop.status === 'passed'
-                  ? -15
-                  : computeEtaMinutes(expectedArrival, effectiveNowMin);
+                computed !== null && computed <= 0 && computed >= -10 ? computed : 0;
+            } else if (liveStatus === 'DEPARTED') {
+              const depActual =
+                extractHHMM(v2TargetStop.departure?.actual || v1TargetStop?.departure?.actual) ||
+                expectedArrival;
+              const depEta = computeEtaMinutes(depActual, effectiveNowMin);
+              // Keep just-departed train visible briefly (~3 min) before clearing off table
+              etaMinutes = depEta !== null && depEta >= -3 && depEta <= 1 ? Math.min(0, depEta) : -15;
+            } else if (v2Actual) {
+              etaMinutes = computeEtaMinutes(expectedArrival, effectiveNowMin);
             }
-            if (typeof v2Stop.arrival?.delay === 'number' && Number.isFinite(v2Stop.arrival.delay)) {
-              delayMinutes = Math.max(0, Math.round(v2Stop.arrival.delay));
-            } else if (
-              typeof v2Stop.departure?.delay === 'number' &&
-              Number.isFinite(v2Stop.departure.delay)
+
+            if (
+              typeof v2TargetStop.arrival?.delay === 'number' &&
+              Number.isFinite(v2TargetStop.arrival.delay)
             ) {
-              delayMinutes = Math.max(0, Math.round(v2Stop.departure.delay));
+              delayMinutes = Math.max(0, Math.round(v2TargetStop.arrival.delay));
+            } else if (
+              typeof v2TargetStop.departure?.delay === 'number' &&
+              Number.isFinite(v2TargetStop.departure.delay)
+            ) {
+              delayMinutes = Math.max(0, Math.round(v2TargetStop.departure.delay));
             }
-            const v2Pf = String(v2Stop.platform || '').replace(/[^\dA-Za-z]/g, '');
+            const v2Pf = String(v2TargetStop.platform || '').replace(/[^\dA-Za-z]/g, '');
             if (v2Pf) {
               platformNo = v2Pf;
             }
           }
+        } else if (liveStatus === 'ARRIVED') {
+          etaMinutes = etaMinutes !== null && etaMinutes <= 0 && etaMinutes >= -10 ? etaMinutes : 0;
+        } else if (liveStatus === 'DEPARTED') {
+          const depActual = extractHHMM(v1TargetStop?.departure?.actual) || expectedArrival;
+          const depEta = computeEtaMinutes(depActual, effectiveNowMin);
+          etaMinutes = depEta !== null && depEta >= -3 && depEta <= 1 ? Math.min(0, depEta) : -15;
         }
 
         if (routeCodes.length === 0 && !config.trainDirections[trainNo]) {
@@ -384,7 +447,7 @@ export async function buildDisplayBoardState(config: StationConfig): Promise<Dis
         }
       }
 
-      const stage = classifyStage(etaMinutes, cancelled);
+      const stage = classifyStage(etaMinutes, cancelled, liveStatus);
       const pf = getPlatformConfig(platformNo, config);
 
       const { direction, source: dirSource } = resolveDirection(trainNo, routeCodes, config);
@@ -434,6 +497,7 @@ export async function buildDisplayBoardState(config: StationConfig): Promise<Dis
         etaMinutes,
         platform: platformNo || pf.platformNo,
         cancelled,
+        liveStatus,
         stage,
         direction,
         directionSource: dirSource,
@@ -459,8 +523,11 @@ export async function buildDisplayBoardState(config: StationConfig): Promise<Dis
   // Apply Dev Test Train override (if active in Setup for testing Zone display anytime)
   if (config.devTestTrain && config.devTestTrain.trainNo) {
     const ov = config.devTestTrain;
-    const ovEta = computeEtaMinutes(ov.expectedArrival, effectiveNowMin);
-    const ovStage = classifyStage(ovEta, false);
+    const ovLiveStatus: TrainBoardItem['liveStatus'] = ov.statusOverride || 'UPCOMING';
+    const rawOvEta = computeEtaMinutes(ov.expectedArrival, effectiveNowMin);
+    const ovEta =
+      ovLiveStatus === 'ARRIVED' ? 0 : ovLiveStatus === 'DEPARTED' ? -1 : rawOvEta;
+    const ovStage = classifyStage(ovEta, false, ovLiveStatus);
     const pf = getPlatformConfig(ov.platform, config);
     const existingIdx = enriched.findIndex((item) => item.trainNo === ov.trainNo);
     const existingItem = existingIdx >= 0 ? enriched[existingIdx] : null;
@@ -512,6 +579,7 @@ export async function buildDisplayBoardState(config: StationConfig): Promise<Dis
       etaMinutes: ovEta,
       platform: ov.platform || pf.platformNo,
       cancelled: false,
+      liveStatus: ovLiveStatus,
       stage: ovStage,
       direction: ov.direction,
       directionSource: 'VERIFIED_CONFIG',
@@ -544,19 +612,26 @@ export async function buildDisplayBoardState(config: StationConfig): Promise<Dis
   });
 
   // Always show upcoming trains list (sorted by ETA); only Zone Guidance waits for <= 10 min in strict mode
-  const upcomingTrains = enriched.filter((t) => t.etaMinutes === null || t.etaMinutes >= -10);
+  const upcomingTrains = enriched.filter((t) => {
+    if (t.statusNote === 'Dev Test Override') return true;
+    if (t.liveStatus === 'DEPARTED') return t.etaMinutes !== null && t.etaMinutes >= -3;
+    return t.etaMinutes === null || t.etaMinutes >= -10;
+  });
 
   const strictPriority = upcomingTrains.filter((t) => t.stage === 'PRIORITY' && !t.cancelled);
+  const nonDepartedUpcoming = upcomingTrains.find(
+    (t) => !t.cancelled && t.liveStatus !== 'DEPARTED'
+  );
   const isPreviewFallback =
     strictPriority.length === 0 &&
     config.windowMode === 'PREVIEW_ALL' &&
-    upcomingTrains.some((t) => !t.cancelled);
+    Boolean(nonDepartedUpcoming);
 
   const priorityTrains =
     strictPriority.length > 0
       ? strictPriority
-      : isPreviewFallback
-        ? [upcomingTrains.find((t) => !t.cancelled)!]
+      : isPreviewFallback && nonDepartedUpcoming
+        ? [nonDepartedUpcoming]
         : [];
 
   return {

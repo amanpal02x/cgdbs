@@ -47,6 +47,7 @@ export interface DevTestTrainOverride {
   expectedArrival: string;
   delayMinutes: number;
   coaches?: string[];
+  statusOverride?: 'UPCOMING' | 'ARRIVED' | 'DEPARTED';
 }
 
 export interface StationConfig {
@@ -101,7 +102,7 @@ export interface ZoneGuidance {
   coaches: MappedCoach[];
 }
 
-export type ScheduleStage = 'PRIORITY' | 'APPROACHING' | 'UPCOMING' | 'MONITORED' | 'CANCELLED';
+export type ScheduleStage = 'PRIORITY' | 'APPROACHING' | 'UPCOMING' | 'MONITORED' | 'CANCELLED' | 'DEPARTED';
 
 export interface TrainBoardItem {
   trainNo: string;
@@ -118,6 +119,7 @@ export interface TrainBoardItem {
   etaMinutes: number | null;
   platform: string;
   cancelled: boolean;
+  liveStatus?: 'UPCOMING' | 'ARRIVED' | 'DEPARTED';
   stage: ScheduleStage;
   direction: Direction;
   directionSource: 'VERIFIED_CONFIG' | 'ROUTE_INFERRED' | 'UNKNOWN';
