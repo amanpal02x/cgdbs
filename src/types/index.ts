@@ -7,6 +7,43 @@ export type PlatformPresetKey =
   | 'LONG_600'
   | 'CUSTOM';
 
+export type UserRole = 'SUPER_ADMIN' | 'DIVISIONAL_ADMIN' | 'STATION_ADMIN';
+
+export interface DivisionRecord {
+  id: string;
+  code: string;
+  name: string;
+  zoneCode: string;
+  stationCount?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UserRecord {
+  id: string;
+  name: string;
+  email: string;
+  role: UserRole;
+  divisionId: string | null;
+  divisionCode?: string | null;
+  divisionName?: string | null;
+  stationCode: string | null;
+  stationName?: string | null;
+  isActive: boolean;
+  createdBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AuthTokenPayload {
+  sub: string;
+  role: UserRole;
+  divisionId: string | null;
+  stationCode: string | null;
+  iat: number;
+  exp: number;
+}
+
 export interface ZoneDefinition {
   id: string;
   label: string;
@@ -42,8 +79,10 @@ export interface StoppingTrainRecord {
 export interface DevTestTrainOverride {
   trainNo: string;
   trainName: string;
+  dest?: string;
+  destName?: string;
   platform: string;
-  direction: 'UP' | 'DOWN';
+  direction: 'UP' | 'DOWN' | 'AUTO';
   expectedArrival: string;
   delayMinutes: number;
   coaches?: string[];
@@ -56,6 +95,9 @@ export interface StationConfig {
   stationNameHindi: string;
   zoneCode: string;
   division: string;
+  divisionId?: string | null;
+  displayToken?: string;
+  displayEnabled?: boolean;
   upTowardsLabel: string;
   downTowardsLabel: string;
   upNeighborCodes: string[];
@@ -160,6 +202,7 @@ export interface DisplayBoardState {
     downTowardsLabel: string;
   };
   mode: 'LIVE' | 'SIMULATED';
+  displayEnabled: boolean;
   windowMode: 'STRICT_60_15_10' | 'PREVIEW_ALL';
   rotationSeconds: number;
   languageIntervalSeconds: number;
