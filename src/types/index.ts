@@ -106,6 +106,7 @@ export interface StationConfig {
   platforms: PlatformConfig[];
   stoppingTrains: StoppingTrainRecord[];
   trainDirections: Record<string, 'UP' | 'DOWN'>;
+  hiddenCoachTrains?: string[];
   customRakes: Record<string, string[]>;
   demoMode: 'LIVE' | 'SIMULATED';
   windowMode: 'STRICT_60_15_10' | 'PREVIEW_ALL';
@@ -205,6 +206,7 @@ export interface DisplayBoardState {
   mode: 'LIVE' | 'SIMULATED';
   displayEnabled: boolean;
   coachGuidanceEnabled?: boolean;
+  hiddenCoachTrains?: string[];
   windowMode: 'STRICT_60_15_10' | 'PREVIEW_ALL';
   rotationSeconds: number;
   languageIntervalSeconds: number;

@@ -94,6 +94,7 @@ export function getDefaultStationConfig(
         : [createPlatformConfig('1', 'STANDARD_550'), createPlatformConfig('2', 'STANDARD_550')],
     stoppingTrains: overrides?.stoppingTrains || [],
     trainDirections: overrides?.trainDirections || {},
+    hiddenCoachTrains: overrides?.hiddenCoachTrains || [],
     customRakes: overrides?.customRakes || {},
     demoMode: overrides?.demoMode || 'LIVE',
     windowMode: overrides?.windowMode || 'STRICT_60_15_10',
@@ -129,6 +130,9 @@ export function normalizeStationConfig(cfg: Partial<StationConfig>): StationConf
       ? cfg.downNeighborCodes.map((s) => s.trim().toUpperCase()).filter(Boolean)
       : base.downNeighborCodes,
     stoppingTrains: Array.isArray(cfg.stoppingTrains) ? cfg.stoppingTrains : base.stoppingTrains,
+    hiddenCoachTrains: Array.isArray(cfg.hiddenCoachTrains)
+      ? Array.from(new Set(cfg.hiddenCoachTrains.map((s) => String(s).trim()).filter(Boolean)))
+      : base.hiddenCoachTrains,
     platforms: platformsInput.map((pf) => {
       const preset = pf.preset || (pf.lengthM || pf.zoneCount ? 'CUSTOM' : 'STANDARD_550');
       const presetDims = preset === 'CUSTOM' ? null : PLATFORM_PRESETS[preset];

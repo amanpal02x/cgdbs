@@ -37,10 +37,44 @@ function getCurrentIstHHMM(): { totalMinutes: number; formatted: string } {
   };
 }
 
+const UPCOMING_WINDOW_MAX_MIN = 240; // 4-hour expected arrival horizon
+const MAX_ENRICHED_TRAINS = 40;
+
 function extractHHMM(raw?: string): string | null {
   if (!raw) return null;
   const m = /(\d{1,2}:\d{2})/.exec(raw);
   return m ? m[1].padStart(5, '0') : null;
+}
+
+function hasTrainCoachGuidance(train: TrainBoardItem): boolean {
+  return (
+    train.coachSource !== 'UNAVAILABLE' &&
+    train.direction !== 'UNKNOWN' &&
+    (train.mappedCoaches.length > 0 || train.zones.some((z) => z.coaches.length > 0))
+  );
+}
+
+function orderPriorityTrainsForGuidance(trains: TrainBoardItem[]): TrainBoardItem[] {
+  const withGuidance: TrainBoardItem[] = [];
+  const withoutGuidance: TrainBoardItem[] = [];
+  for (const t of trains) {
+    if (hasTrainCoachGuidance(t)) withGuidance.push(t);
+    else withoutGuidance.push(t);
+  }
+  return [...withGuidance, ...withoutGuidance];
+}
+
+function pickTrainArrivalTimes(t: any): {
+  expectedArrival: string;
+  scheduledArrival: string;
+} {
+  const scheduledArrival =
+    extractHHMM(t.arrival?.scheduled) || extractHHMM(t.departure?.scheduled) || '--:--';
+  const expectedArrival =
+    extractHHMM(t.arrival?.actual) ||
+    extractHHMM(t.departure?.actual) ||
+    scheduledArrival;
+  return { expectedArrival, scheduledArrival };
 }
 
 function parseHHMMToMinutes(timeStr?: string): number | null {
@@ -188,6 +222,10 @@ export async function buildDisplayBoardState(config: StationConfig): Promise<Dis
 async function computeDisplayBoardState(config: StationConfig): Promise<DisplayBoardState> {
   const ist = getCurrentIstHHMM();
   const coachGuidanceEnabled = config.coachGuidanceEnabled !== false;
+  const hiddenCoachTrains = Array.from(
+    new Set((config.hiddenCoachTrains || []).map((t) => String(t).trim()).filter(Boolean))
+  );
+  const hiddenCoachSet = new Set(hiddenCoachTrains);
   const testClockMinutes = parseHHMMToMinutes(config.devTestClockHHMM || undefined);
   const effectiveNowMin = testClockMinutes ?? ist.totalMinutes;
   const effectiveClockStr =
@@ -211,6 +249,7 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
       mode: config.demoMode,
       displayEnabled: false,
       coachGuidanceEnabled,
+      hiddenCoachTrains,
       windowMode: config.windowMode,
       rotationSeconds: config.rotationSeconds,
       languageIntervalSeconds: config.languageIntervalSeconds || 8,
@@ -270,15 +309,20 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
         ? items.filter((i) => i.stage !== 'MONITORED')
         : items;
 
-    const strictPriority = filteredUpcoming.filter((i) => i.stage === 'PRIORITY' && !i.cancelled);
+    const strictPriority = filteredUpcoming.filter(
+      (i) => i.stage === 'PRIORITY' && !i.cancelled && !hiddenCoachSet.has(i.trainNo.trim())
+    );
+    const previewCandidate = filteredUpcoming.find(
+      (i) => !i.cancelled && !hiddenCoachSet.has(i.trainNo.trim())
+    );
     const isPreviewFallback =
-      coachGuidanceEnabled && strictPriority.length === 0 && filteredUpcoming.length > 0;
+      coachGuidanceEnabled && strictPriority.length === 0 && Boolean(previewCandidate);
     const priorityTrains = !coachGuidanceEnabled
       ? []
       : strictPriority.length > 0
-        ? strictPriority
-        : config.windowMode === 'PREVIEW_ALL' && filteredUpcoming[0]
-          ? [filteredUpcoming[0]]
+        ? orderPriorityTrainsForGuidance(strictPriority)
+        : config.windowMode === 'PREVIEW_ALL' && previewCandidate
+          ? [previewCandidate]
           : [];
 
     const health = getApiHealth();
@@ -297,6 +341,7 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
       mode: 'SIMULATED',
       displayEnabled: true,
       coachGuidanceEnabled,
+      hiddenCoachTrains,
       windowMode: config.windowMode,
       rotationSeconds: config.rotationSeconds,
       languageIntervalSeconds: config.languageIntervalSeconds || 8,
@@ -324,11 +369,11 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
 
   const preSorted = [...rawTrains].sort((a, b) => {
     const ea = computeEtaMinutes(
-      String(a.arrival?.actual || a.departure?.actual || ''),
+      pickTrainArrivalTimes(a).expectedArrival,
       effectiveNowMin
     );
     const eb = computeEtaMinutes(
-      String(b.arrival?.actual || b.departure?.actual || ''),
+      pickTrainArrivalTimes(b).expectedArrival,
       effectiveNowMin
     );
     if (ea === null && eb === null) return 0;
@@ -340,7 +385,7 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
   const nearestEta =
     preSorted.length > 0
       ? computeEtaMinutes(
-          String(preSorted[0].arrival?.actual || preSorted[0].departure?.actual || ''),
+          pickTrainArrivalTimes(preSorted[0]).expectedArrival,
           effectiveNowMin
         )
       : null;
@@ -352,11 +397,23 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
     if (cached.length > 0) routeByTrain.set(st.trainNo, cached);
   }
 
+  const windowCandidates = preSorted
+    .filter((t) => {
+      const eta = computeEtaMinutes(
+        pickTrainArrivalTimes(t).expectedArrival,
+        effectiveNowMin
+      );
+      if (eta === null) return true;
+      return eta >= -15 && eta <= UPCOMING_WINDOW_MAX_MIN + 10;
+    })
+    .slice(0, MAX_ENRICHED_TRAINS);
+
   const enrichedRaw = await Promise.all(
-    preSorted.slice(0, 12).map(async (t, idx) => {
+    windowCandidates.map(async (t, idx) => {
       const trainNo = String(t.trainNo || '').trim();
-      let expectedArrival = String(t.arrival?.actual || t.departure?.actual || '--:--');
-      const scheduledArrival = String(t.arrival?.scheduled || t.departure?.scheduled || '--:--');
+      const times = pickTrainArrivalTimes(t);
+      let expectedArrival = times.expectedArrival;
+      const scheduledArrival = times.scheduledArrival;
       const cancelled = Boolean(t.cancelled);
       let delayMinutes = parseDelayMinutes(
         t.arrival?.delay ?? t.departure?.delay,
@@ -840,12 +897,16 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
   const upcomingTrains = enriched.filter((t) => {
     if (t.statusNote === 'Dev Test Override') return true;
     if (t.liveStatus === 'DEPARTED') return t.etaMinutes !== null && t.etaMinutes >= -3;
-    return t.etaMinutes === null || t.etaMinutes >= -10;
+    if (t.liveStatus === 'ARRIVED') return true;
+    if (t.etaMinutes === null) return true;
+    return t.etaMinutes >= -10 && t.etaMinutes <= UPCOMING_WINDOW_MAX_MIN;
   });
 
-  const strictPriority = upcomingTrains.filter((t) => t.stage === 'PRIORITY' && !t.cancelled);
+  const strictPriority = upcomingTrains.filter(
+    (t) => t.stage === 'PRIORITY' && !t.cancelled && !hiddenCoachSet.has(t.trainNo.trim())
+  );
   const nonDepartedUpcoming = upcomingTrains.find(
-    (t) => !t.cancelled && t.liveStatus !== 'DEPARTED'
+    (t) => !t.cancelled && t.liveStatus !== 'DEPARTED' && !hiddenCoachSet.has(t.trainNo.trim())
   );
   const isPreviewFallback =
     coachGuidanceEnabled &&
@@ -856,7 +917,7 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
   const priorityTrains = !coachGuidanceEnabled
     ? []
     : strictPriority.length > 0
-      ? strictPriority
+      ? orderPriorityTrainsForGuidance(strictPriority)
       : isPreviewFallback && nonDepartedUpcoming
         ? [nonDepartedUpcoming]
         : [];
@@ -876,6 +937,7 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
     mode: 'LIVE',
     displayEnabled: true,
     coachGuidanceEnabled,
+    hiddenCoachTrains,
     windowMode: config.windowMode,
     rotationSeconds: config.rotationSeconds,
     languageIntervalSeconds: config.languageIntervalSeconds || 8,

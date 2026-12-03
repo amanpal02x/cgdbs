@@ -717,6 +717,11 @@ export async function handleUpdateConfig(req: Request, res: Response) {
     return;
   }
 
+  if (body.hiddenCoachTrains !== undefined && actor.role !== 'SUPER_ADMIN') {
+    res.status(403).json({ error: 'Only Super Admin can change per-train coach display visibility' });
+    return;
+  }
+
   let nextDivisionId = targetBase.divisionId ?? null;
   let nextDivisionName = body.division ?? targetBase.division;
   let nextZoneCode = body.zoneCode ?? targetBase.zoneCode;
