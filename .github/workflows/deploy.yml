@@ -28,6 +28,8 @@ jobs:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           if [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_USER" ] || [ -z "$DEPLOY_SSH_KEY" ]; then
             echo "Skipping deploy: DEPLOY_HOST, DEPLOY_USER, or DEPLOY_SSH_KEY secret is not configured."
@@ -36,12 +38,16 @@ jobs:
           mkdir -p ~/.ssh
           printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
-          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no "${DEPLOY_USER}@${DEPLOY_HOST}" "
+          {
+            printf 'export GH_TOKEN=%q GH_REPO=%q\n' "$GH_TOKEN" "$GH_REPO"
+            cat <<'REMOTE'
             set -e
             cd /opt/cgdb/server
-            git pull --ff-only origin main
+            git pull --ff-only "https://x-access-token:${GH_TOKEN}@github.com/${GH_REPO}.git" main
             cd /opt/cgdb
             docker compose -f docker-compose.prod.yml up -d --no-deps --build server
             docker image prune -f >/dev/null 2>&1 || true
-          "
+          REMOTE
+          } | ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no "${DEPLOY_USER}@${DEPLOY_HOST}" bash -s
+
 
