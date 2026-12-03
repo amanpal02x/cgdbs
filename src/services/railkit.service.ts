@@ -18,6 +18,7 @@ import {
   loadRailkitCacheFromDb,
   upsertRailkitCacheEntry,
 } from '../db/cache.repo.js';
+import { isDatabaseReady } from '../db/pool.js';
 import type { ApiHealthState } from '../types/index.js';
 
 const DISK_CACHE_FILE = path.join(DATA_DIR, 'railkit-cache.runtime.json');
@@ -82,12 +83,29 @@ async function flushDiskCacheAsync() {
 }
 
 function saveDiskCache() {
+  // PostgreSQL already persists railkit_cache; skip full-map JSON rewrites at scale
+  if (isDatabaseReady()) return;
   if (diskSaveTimer) return;
   diskSaveTimer = setTimeout(() => {
     diskSaveTimer = null;
     void flushDiskCacheAsync();
   }, 400);
 }
+
+const PRUNE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+function pruneExpiredCacheEntries() {
+  const now = Date.now();
+  for (const [key, entry] of cache.entries()) {
+    if (
+      (key.startsWith('live:') || key.startsWith('track:') || key.startsWith('trackv2:')) &&
+      entry.savedAt + PRUNE_MAX_AGE_MS < now
+    ) {
+      cache.delete(key);
+    }
+  }
+}
+
+setInterval(pruneExpiredCacheEntries, 30 * 60 * 1000).unref();
 
 loadDiskCache();
 
