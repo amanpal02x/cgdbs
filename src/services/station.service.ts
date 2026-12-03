@@ -77,7 +77,10 @@ export function loadStationsStore(): StationsStore {
   };
 }
 
-export function saveStationsStore(store: StationsStore): StationsStore {
+export function saveStationsStore(
+  store: StationsStore,
+  options?: { invalidateStationCode?: string }
+): StationsStore {
   const stations = store.stations.map(normalizeStationConfig);
   const hasActive = stations.some((s) => s.stationCode === store.activeStationCode.toUpperCase());
   const normalized: StationsStore = {
@@ -88,7 +91,7 @@ export function saveStationsStore(store: StationsStore): StationsStore {
   };
   memoryStore = normalized;
   invalidateDivisionCache();
-  invalidateBoardStateCache();
+  invalidateBoardStateCache(options?.invalidateStationCode);
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
     fs.writeFileSync(STORE_FILE, JSON.stringify(normalized, null, 2), 'utf-8');
@@ -108,7 +111,10 @@ export function loadStationConfig(): StationConfig | null {
   );
 }
 
-export function saveStationConfig(next: StationConfig): StationConfig {
+export function saveStationConfig(
+  next: StationConfig,
+  options?: { preserveActive?: boolean }
+): StationConfig {
   const store = loadStationsStore();
   const normalized = normalizeStationConfig(next);
   const idx = store.stations.findIndex((s) => s.stationCode === normalized.stationCode);
@@ -117,8 +123,10 @@ export function saveStationConfig(next: StationConfig): StationConfig {
   } else {
     store.stations.push(normalized);
   }
-  store.activeStationCode = normalized.stationCode;
-  saveStationsStore(store);
+  if (!options?.preserveActive) {
+    store.activeStationCode = normalized.stationCode;
+  }
+  saveStationsStore(store, { invalidateStationCode: normalized.stationCode });
   return normalized;
 }
 

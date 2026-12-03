@@ -178,31 +178,82 @@ export async function handleListStations(req: Request, res: Response) {
   });
 }
 
-function buildRouteMapForStation(station: StationConfig): Map<string, string[]> {
+function buildRouteMapForStation(
+  station: StationConfig,
+  knownStations: StationConfig[] = []
+): Map<string, string[]> {
   const routeByTrain = new Map<string, string[]>();
   for (const st of station.stoppingTrains || []) {
     const cached = getCachedTrainRouteCodes(st.trainNo);
     if (cached.length > 0) routeByTrain.set(st.trainNo, cached);
   }
+  for (const other of knownStations) {
+    if (other.stationCode === station.stationCode) continue;
+    for (const trainNo of Object.keys(other.trainDirections || {})) {
+      if (routeByTrain.has(trainNo)) continue;
+      const cached = getCachedTrainRouteCodes(trainNo);
+      if (cached.length > 0) routeByTrain.set(trainNo, cached);
+    }
+  }
   return routeByTrain;
+}
+
+function selectDiverseTrainsForRouteFetch(
+  station: StationConfig,
+  routeByTrain: Map<string, string[]>,
+  unresolvedTrainNos: string[],
+  limit = 12
+): string[] {
+  const unresolvedSet = new Set(
+    unresolvedTrainNos.filter((no) => /^\d{5}$/.test(no) && !routeByTrain.has(no))
+  );
+  if (unresolvedSet.size === 0) return [];
+
+  const selected: string[] = [];
+  const selectedSet = new Set<string>();
+  const seenCorridors = new Set<string>();
+
+  for (const st of station.stoppingTrains || []) {
+    if (selected.length >= limit) break;
+    if (!unresolvedSet.has(st.trainNo) || selectedSet.has(st.trainNo)) continue;
+    const corridorKey = `${(st.source || '').trim().toUpperCase()}->${(st.destination || '').trim().toUpperCase()}`;
+    if (corridorKey !== '->' && seenCorridors.has(corridorKey)) continue;
+    if (corridorKey !== '->') seenCorridors.add(corridorKey);
+    selected.push(st.trainNo);
+    selectedSet.add(st.trainNo);
+  }
+
+  for (const no of unresolvedSet) {
+    if (selected.length >= limit) break;
+    if (selectedSet.has(no)) continue;
+    selected.push(no);
+    selectedSet.add(no);
+  }
+
+  return selected;
 }
 
 async function enrichStationDirectionKnowledge(
   station: StationConfig,
   stnInfo?: any,
-  fetchMissingRoutes = false
+  fetchMissingRoutes = false,
+  knownStations: StationConfig[] = []
 ): Promise<{ station: StationConfig; inferredDirections: Record<string, 'UP' | 'DOWN'> }> {
-  const routeByTrain = buildRouteMapForStation(station);
+  const routeByTrain = buildRouteMapForStation(station, knownStations);
   let inferred = computeInferredTrainDirections(
     station,
     routeByTrain,
-    stnInfo?.engineeringSection
+    stnInfo?.engineeringSection,
+    knownStations
   );
 
   if (fetchMissingRoutes && inferred.unresolvedTrainNos.length > 0) {
-    const toFetch = inferred.unresolvedTrainNos
-      .filter((no) => /^\d{5}$/.test(no) && !routeByTrain.has(no))
-      .slice(0, 8);
+    const toFetch = selectDiverseTrainsForRouteFetch(
+      station,
+      routeByTrain,
+      inferred.unresolvedTrainNos,
+      12
+    );
     if (toFetch.length > 0) {
       await Promise.all(toFetch.map((no) => fetchTrainInfo(no).catch(() => null)));
       for (const no of toFetch) {
@@ -212,7 +263,8 @@ async function enrichStationDirectionKnowledge(
       inferred = computeInferredTrainDirections(
         station,
         routeByTrain,
-        stnInfo?.engineeringSection
+        stnInfo?.engineeringSection,
+        knownStations
       );
     }
   }
@@ -274,11 +326,37 @@ export async function handleGetStationDetail(req: Request, res: Response) {
   const divs = await listDivisions();
   const divMap = new Map(divs.map((d) => [d.id, { code: d.code, name: d.name }]));
   const stnInfo = getCachedStationDetails(target.stationCode) ?? (await fetchStationDetails(target.stationCode));
-  const { inferredDirections } = await enrichStationDirectionKnowledge(target, stnInfo, false);
-  const board = await buildDisplayBoardState(target);
+  let { station: enrichedStation, inferredDirections } = await enrichStationDirectionKnowledge(
+    target,
+    stnInfo,
+    false,
+    store.stations
+  );
+
+  if (
+    target.stoppingTrains.length > 0 &&
+    ((enrichedStation.upNeighborCodes.length === 0 && enrichedStation.downNeighborCodes.length === 0) ||
+      Object.keys(inferredDirections).length === 0)
+  ) {
+    const refetched = await enrichStationDirectionKnowledge(target, stnInfo, true, store.stations);
+    enrichedStation = refetched.station;
+    inferredDirections = refetched.inferredDirections;
+  }
+
+  let effectiveTarget = target;
+  const anchorsChanged =
+    enrichedStation.upNeighborCodes.length !== target.upNeighborCodes.length ||
+    enrichedStation.downNeighborCodes.length !== target.downNeighborCodes.length ||
+    enrichedStation.upTowardsLabel !== target.upTowardsLabel ||
+    enrichedStation.downTowardsLabel !== target.downTowardsLabel;
+  if (anchorsChanged) {
+    effectiveTarget = saveStationConfig(enrichedStation, { preserveActive: true });
+  }
+
+  const board = await buildDisplayBoardState(effectiveTarget);
 
   res.json({
-    station: attachDisplayMeta(target, divMap),
+    station: attachDisplayMeta(effectiveTarget, divMap),
     board,
     inferredDirections,
     apiHealth: getApiHealth(),
@@ -427,7 +505,8 @@ export async function handleCreateStation(req: Request, res: Response) {
   const { station: created } = await enrichStationDirectionKnowledge(
     baseCreated,
     stnInfo,
-    body.autoFetch !== false
+    body.autoFetch !== false,
+    store.stations
   );
 
   const idx = store.stations.findIndex((s) => s.stationCode === code);
@@ -482,7 +561,12 @@ export async function handleSyncStationTrains(req: Request, res: Response) {
     stoppingTrains: mapped,
   });
 
-  const { station: updated } = await enrichStationDirectionKnowledge(baseUpdated, stnInfo, true);
+  const { station: updated } = await enrichStationDirectionKnowledge(
+    baseUpdated,
+    stnInfo,
+    true,
+    store.stations
+  );
 
   store.stations[idx] = updated;
   saveStationsStore(store);
@@ -516,7 +600,11 @@ export async function handleActivateStation(req: Request, res: Response) {
   res.json({ activeStationCode: store.activeStationCode, config: attachDisplayMeta(found) });
 }
 
-export async function handleToggleDisplayPower(req: Request, res: Response) {
+async function toggleStationBooleanFlag(
+  req: Request,
+  res: Response,
+  field: 'displayEnabled' | 'coachGuidanceEnabled'
+) {
   const actor = req.authUser!;
   const code = String(req.params.code).trim().toUpperCase();
   const { enabled } = req.body as { enabled?: boolean };
@@ -532,13 +620,28 @@ export async function handleToggleDisplayPower(req: Request, res: Response) {
     return;
   }
 
-  const nextEnabled = typeof enabled === 'boolean' ? enabled : !(target.displayEnabled !== false);
-  const saved = saveStationConfig({
-    ...target,
-    displayEnabled: nextEnabled,
-  });
+  const nextEnabled =
+    typeof enabled === 'boolean' ? enabled : !(target[field] !== false);
+  const saved = saveStationConfig(
+    {
+      ...target,
+      [field]: nextEnabled,
+    },
+    { preserveActive: true }
+  );
   await broadcastBoardState(saved.stationCode);
-  res.json({ station: attachDisplayMeta(saved), displayEnabled: saved.displayEnabled !== false });
+  res.json({
+    station: attachDisplayMeta(saved),
+    [field]: saved[field] !== false,
+  });
+}
+
+export async function handleToggleDisplayPower(req: Request, res: Response) {
+  await toggleStationBooleanFlag(req, res, 'displayEnabled');
+}
+
+export async function handleToggleCoachGuidance(req: Request, res: Response) {
+  await toggleStationBooleanFlag(req, res, 'coachGuidanceEnabled');
 }
 
 export async function handleDeleteStation(req: Request, res: Response) {

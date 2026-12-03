@@ -11,6 +11,7 @@ import {
   handleListStations,
   handleSearchStations,
   handleSyncStationTrains,
+  handleToggleCoachGuidance,
   handleToggleDisplayPower,
   handleUpdateConfig,
 } from '../controllers/stations.controller.js';
@@ -37,6 +38,7 @@ stationsRouter.post(
 stationsRouter.post('/stations/:code/sync-trains', requireAuth, handleSyncStationTrains);
 stationsRouter.post('/stations/:code/activate', requireAuth, handleActivateStation);
 stationsRouter.post('/stations/:code/display-power', requireAuth, handleToggleDisplayPower);
+stationsRouter.post('/stations/:code/coach-guidance', requireAuth, handleToggleCoachGuidance);
 stationsRouter.delete(
   '/stations/:code',
   requireAuth,

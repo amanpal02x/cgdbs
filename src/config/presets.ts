@@ -83,6 +83,7 @@ export function getDefaultStationConfig(
     divisionId: overrides?.divisionId ?? null,
     displayToken: overrides?.displayToken || generateDisplayToken(),
     displayEnabled: overrides?.displayEnabled ?? true,
+    coachGuidanceEnabled: overrides?.coachGuidanceEnabled ?? true,
     upTowardsLabel: overrides?.upTowardsLabel || 'UP Side',
     downTowardsLabel: overrides?.downTowardsLabel || 'DOWN Side',
     upNeighborCodes: overrides?.upNeighborCodes || [],
@@ -120,6 +121,7 @@ export function normalizeStationConfig(cfg: Partial<StationConfig>): StationConf
     divisionId: cfg.divisionId ?? base.divisionId ?? null,
     displayToken: cfg.displayToken || base.displayToken || generateDisplayToken(),
     displayEnabled: cfg.displayEnabled ?? base.displayEnabled ?? true,
+    coachGuidanceEnabled: cfg.coachGuidanceEnabled ?? base.coachGuidanceEnabled ?? true,
     upNeighborCodes: Array.isArray(cfg.upNeighborCodes)
       ? cfg.upNeighborCodes.map((s) => s.trim().toUpperCase()).filter(Boolean)
       : base.upNeighborCodes,

@@ -20,17 +20,18 @@ export function parseEngineeringSectionAnchors(engineeringSection?: string | nul
   if (!engineeringSection || typeof engineeringSection !== 'string') {
     return { up: [], down: [] };
   }
-  const match = /^\s*([A-Z0-9]{1,5})\s*-\s*([A-Z0-9]{1,5})\s+(UP|DN|DOWN)\b/i.exec(
+  const match = /^\s*([A-Z0-9]{1,5})\s*-\s*([A-Z0-9]{1,5})\s*\(?\s*(UP|DN|DOWN)\s*\)?\s*$/i.exec(
     engineeringSection.trim()
   );
   if (!match) return { up: [], down: [] };
   const left = match[1].toUpperCase();
   const right = match[2].toUpperCase();
   const suffix = match[3].toUpperCase();
+  // Only trust explicit UP/(UP) section order directly; (DN) labels in RailKit often keep the UP endpoint on the left
   if (suffix === 'UP') {
     return { up: [left], down: [right] };
   }
-  return { up: [right], down: [left] };
+  return { up: [], down: [] };
 }
 
 function getTrainSequenceForConfig(
@@ -54,16 +55,130 @@ function getTrainSequenceForConfig(
   return seq;
 }
 
+function inferPolarityFromStops(
+  before: string[],
+  after: string[],
+  upSet: Set<string>,
+  downSet: Set<string>
+): 'UP' | 'DOWN' | null {
+  const nearBefore = classifyAdjacentMove(before, true, upSet, downSet);
+  const nearAfter = classifyAdjacentMove(after, false, upSet, downSet);
+  const isUp = nearAfter === 'UP_SIDE' || nearBefore === 'DOWN_SIDE';
+  const isDown = nearBefore === 'UP_SIDE' || nearAfter === 'DOWN_SIDE';
+  if (isUp && !isDown) return 'UP';
+  if (isDown && !isUp) return 'DOWN';
+  return null;
+}
+
+function addStopsWithPolarity(
+  before: string[],
+  after: string[],
+  dir: 'UP' | 'DOWN',
+  stn: string,
+  upSet: Set<string>,
+  downSet: Set<string>
+): boolean {
+  let changed = false;
+  const upTargets = dir === 'UP' ? after : before;
+  const downTargets = dir === 'UP' ? before : after;
+  for (const c of upTargets) {
+    if (c && c !== stn && !upSet.has(c) && !downSet.has(c)) {
+      upSet.add(c);
+      changed = true;
+    }
+  }
+  for (const c of downTargets) {
+    if (c && c !== stn && !downSet.has(c) && !upSet.has(c)) {
+      downSet.add(c);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+function seedFromKnownStations(
+  targetStationCode: string,
+  knownStations: StationConfig[] | undefined,
+  routeByTrain: Map<string, string[]> | undefined,
+  upSet: Set<string>,
+  downSet: Set<string>
+) {
+  if (!knownStations || knownStations.length === 0) return;
+  const stn = targetStationCode.trim().toUpperCase();
+
+  for (const other of knownStations) {
+    const otherCode = other.stationCode.trim().toUpperCase();
+    if (!otherCode || otherCode === stn) continue;
+
+    const otherUp = new Set(
+      (other.upNeighborCodes || []).map((c) => c.trim().toUpperCase()).filter(Boolean)
+    );
+    const otherDown = new Set(
+      (other.downNeighborCodes || []).map((c) => c.trim().toUpperCase()).filter(Boolean)
+    );
+
+    // 1. Direct corridor adjacency: if target sits on one side of a configured station
+    if (otherUp.has(stn)) {
+      if (!upSet.has(otherCode)) downSet.add(otherCode);
+      for (const c of otherDown) {
+        if (c !== stn && !upSet.has(c)) downSet.add(c);
+      }
+    } else if (otherDown.has(stn)) {
+      if (!downSet.has(otherCode)) upSet.add(otherCode);
+      for (const c of otherUp) {
+        if (c !== stn && !downSet.has(c)) upSet.add(c);
+      }
+    }
+
+    // 2. Shared continuous route where `other` already verified the train's direction (only if non-contradictory)
+    if (routeByTrain && other.trainDirections) {
+      for (const [trainNo, dir] of Object.entries(other.trainDirections)) {
+        if (dir !== 'UP' && dir !== 'DOWN') continue;
+        const seq = routeByTrain.get(trainNo);
+        if (!seq || seq.length < 2) continue;
+        const upperSeq = seq.map((c) => c.trim().toUpperCase()).filter(Boolean);
+        const stnIdx = upperSeq.indexOf(stn);
+        const otherIdx = upperSeq.indexOf(otherCode);
+        if (stnIdx === -1 || otherIdx === -1) continue;
+
+        // Validate against sibling station's own corridor anchors so stale/flipped overrides never poison neighbors
+        if (otherUp.size > 0 || otherDown.size > 0) {
+          const otherPol = inferPolarityFromStops(
+            upperSeq.slice(0, otherIdx),
+            upperSeq.slice(otherIdx + 1),
+            otherUp,
+            otherDown
+          );
+          if (otherPol && otherPol !== dir) continue;
+        }
+
+        const dist = Math.abs(stnIdx - otherIdx);
+        if (dist <= 6 && (otherUp.has(stn) || otherDown.has(stn) || dist <= 2)) {
+          const before = upperSeq.slice(0, stnIdx);
+          const after = upperSeq.slice(stnIdx + 1);
+          const existingPol = inferPolarityFromStops(before, after, upSet, downSet);
+          if (existingPol && existingPol !== dir) continue;
+          addStopsWithPolarity(before, after, dir, stn, upSet, downSet);
+        }
+      }
+    }
+  }
+}
+
 export function buildDirectionContext(
   config: StationConfig,
   routeByTrain?: Map<string, string[]>,
-  engineeringSection?: string | null
+  engineeringSection?: string | null,
+  knownStations?: StationConfig[]
 ): DirectionContext {
   const stn = config.stationCode.trim().toUpperCase();
   const upSet = new Set(config.upNeighborCodes.map((c) => c.trim().toUpperCase()).filter((c) => c && c !== stn));
   const downSet = new Set(
     config.downNeighborCodes.map((c) => c.trim().toUpperCase()).filter((c) => c && c !== stn && !upSet.has(c))
   );
+
+  // Seed anchors from verified sibling stations on connected corridors
+  seedFromKnownStations(stn, knownStations, routeByTrain, upSet, downSet);
 
   // Seed anchors from RailKit station engineeringSection (e.g. "BSP-CPH UP", "CPH- GAD UP")
   const sectionAnchors = parseEngineeringSectionAnchors(engineeringSection);
@@ -74,7 +189,7 @@ export function buildDirectionContext(
     if (code !== stn && !upSet.has(code)) downSet.add(code);
   }
 
-  // Seed anchors from user-verified trainDirections
+  // Seed anchors from non-contradictory user-verified trainDirections
   for (const [trainNo, dir] of Object.entries(config.trainDirections || {})) {
     if (dir !== 'UP' && dir !== 'DOWN') continue;
     const seq = getTrainSequenceForConfig(trainNo, config, routeByTrain);
@@ -82,13 +197,9 @@ export function buildDirectionContext(
     if (idx === -1) continue;
     const before = seq.slice(0, idx);
     const after = seq.slice(idx + 1);
-    if (dir === 'UP') {
-      for (const c of after) if (c !== stn && !downSet.has(c)) upSet.add(c);
-      for (const c of before) if (c !== stn && !upSet.has(c)) downSet.add(c);
-    } else {
-      for (const c of before) if (c !== stn && !downSet.has(c)) upSet.add(c);
-      for (const c of after) if (c !== stn && !upSet.has(c)) downSet.add(c);
-    }
+    const existingPol = inferPolarityFromStops(before, after, upSet, downSet);
+    if (existingPol && existingPol !== dir) continue;
+    addStopsWithPolarity(before, after, dir, stn, upSet, downSet);
   }
 
   // Propagate UP/DOWN polarity transitively across all stoppingTrains + cached RailKit routes
@@ -110,37 +221,10 @@ export function buildDirectionContext(
       if (idx === -1) continue;
       const before = seq.slice(0, idx);
       const after = seq.slice(idx + 1);
-
-      const upAfter = after.some((c) => upSet.has(c));
-      const downBefore = before.some((c) => downSet.has(c));
-      const upBefore = before.some((c) => upSet.has(c));
-      const downAfter = after.some((c) => downSet.has(c));
-
-      if ((upAfter || downBefore) && !(upBefore || downAfter)) {
-        for (const c of after) {
-          if (c !== stn && !upSet.has(c) && !downSet.has(c)) {
-            upSet.add(c);
-            changed = true;
-          }
-        }
-        for (const c of before) {
-          if (c !== stn && !downSet.has(c) && !upSet.has(c)) {
-            downSet.add(c);
-            changed = true;
-          }
-        }
-      } else if ((upBefore || downAfter) && !(upAfter || downBefore)) {
-        for (const c of before) {
-          if (c !== stn && !upSet.has(c) && !downSet.has(c)) {
-            upSet.add(c);
-            changed = true;
-          }
-        }
-        for (const c of after) {
-          if (c !== stn && !downSet.has(c) && !upSet.has(c)) {
-            downSet.add(c);
-            changed = true;
-          }
+      const pol = inferPolarityFromStops(before, after, upSet, downSet);
+      if (pol) {
+        if (addStopsWithPolarity(before, after, pol, stn, upSet, downSet)) {
+          changed = true;
         }
       }
     }
@@ -148,6 +232,28 @@ export function buildDirectionContext(
   }
 
   return { upSet, downSet };
+}
+
+function classifyAdjacentMove(
+  stops: string[],
+  reverseScan: boolean,
+  upSet: Set<string>,
+  downSet: Set<string>
+): 'UP_SIDE' | 'DOWN_SIDE' | null {
+  if (reverseScan) {
+    for (let i = stops.length - 1; i >= 0; i -= 1) {
+      const c = stops[i];
+      if (upSet.has(c) && !downSet.has(c)) return 'UP_SIDE';
+      if (downSet.has(c) && !upSet.has(c)) return 'DOWN_SIDE';
+    }
+    return null;
+  }
+  for (let i = 0; i < stops.length; i += 1) {
+    const c = stops[i];
+    if (upSet.has(c) && !downSet.has(c)) return 'UP_SIDE';
+    if (downSet.has(c) && !upSet.has(c)) return 'DOWN_SIDE';
+  }
+  return null;
 }
 
 export function resolveDirection(
@@ -172,16 +278,10 @@ export function resolveDirection(
       const downSet =
         context?.downSet ?? new Set(config.downNeighborCodes.map((c) => c.toUpperCase()));
 
-      const upAfter = after.some((c) => upSet.has(c));
-      const downBefore = before.some((c) => downSet.has(c));
-      const upBefore = before.some((c) => upSet.has(c));
-      const downAfter = after.some((c) => downSet.has(c));
-
-      if ((upAfter || downBefore) && !(upBefore || downAfter)) {
-        return { direction: 'UP', source: 'ROUTE_INFERRED' };
-      }
-      if ((upBefore || downAfter) && !(upAfter || downBefore)) {
-        return { direction: 'DOWN', source: 'ROUTE_INFERRED' };
+      // Check the nearest stations around the current station first so distant reversals never mislead
+      const pol = inferPolarityFromStops(before, after, upSet, downSet);
+      if (pol) {
+        return { direction: pol, source: 'ROUTE_INFERRED' };
       }
     }
   }
@@ -192,14 +292,15 @@ export function resolveDirection(
 export function computeInferredTrainDirections(
   config: StationConfig,
   routeByTrain?: Map<string, string[]>,
-  engineeringSection?: string | null
+  engineeringSection?: string | null,
+  knownStations?: StationConfig[]
 ): {
   upCodes: string[];
   downCodes: string[];
   directions: Record<string, 'UP' | 'DOWN'>;
   unresolvedTrainNos: string[];
 } {
-  const ctx = buildDirectionContext(config, routeByTrain, engineeringSection);
+  const ctx = buildDirectionContext(config, routeByTrain, engineeringSection, knownStations);
   const directions: Record<string, 'UP' | 'DOWN'> = {};
   const unresolvedTrainNos: string[] = [];
 

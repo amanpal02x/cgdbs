@@ -17,6 +17,7 @@ import {
   toRailKitDateDDMMYYYY,
 } from './railkit.service.js';
 import { getSimulatedTrainsForStation } from './simulator.service.js';
+import { loadStationsStore } from './station.service.js';
 import type {
   DisplayBoardState,
   RawCoachInput,
@@ -186,6 +187,7 @@ export async function buildDisplayBoardState(config: StationConfig): Promise<Dis
 
 async function computeDisplayBoardState(config: StationConfig): Promise<DisplayBoardState> {
   const ist = getCurrentIstHHMM();
+  const coachGuidanceEnabled = config.coachGuidanceEnabled !== false;
   const testClockMinutes = parseHHMMToMinutes(config.devTestClockHHMM || undefined);
   const effectiveNowMin = testClockMinutes ?? ist.totalMinutes;
   const effectiveClockStr =
@@ -208,6 +210,7 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
       },
       mode: config.demoMode,
       displayEnabled: false,
+      coachGuidanceEnabled,
       windowMode: config.windowMode,
       rotationSeconds: config.rotationSeconds,
       languageIntervalSeconds: config.languageIntervalSeconds || 8,
@@ -268,9 +271,11 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
         : items;
 
     const strictPriority = filteredUpcoming.filter((i) => i.stage === 'PRIORITY' && !i.cancelled);
-    const isPreviewFallback = strictPriority.length === 0 && filteredUpcoming.length > 0;
-    const priorityTrains =
-      strictPriority.length > 0
+    const isPreviewFallback =
+      coachGuidanceEnabled && strictPriority.length === 0 && filteredUpcoming.length > 0;
+    const priorityTrains = !coachGuidanceEnabled
+      ? []
+      : strictPriority.length > 0
         ? strictPriority
         : config.windowMode === 'PREVIEW_ALL' && filteredUpcoming[0]
           ? [filteredUpcoming[0]]
@@ -291,6 +296,7 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
       },
       mode: 'SIMULATED',
       displayEnabled: true,
+      coachGuidanceEnabled,
       windowMode: config.windowMode,
       rotationSeconds: config.rotationSeconds,
       languageIntervalSeconds: config.languageIntervalSeconds || 8,
@@ -574,10 +580,20 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
   );
 
   const cachedStnDetails = getCachedStationDetails(config.stationCode);
+  const allStations = loadStationsStore().stations;
+  for (const other of allStations) {
+    if (other.stationCode === config.stationCode) continue;
+    for (const tNo of Object.keys(other.trainDirections || {})) {
+      if (routeByTrain.has(tNo)) continue;
+      const cached = getCachedTrainRouteCodes(tNo);
+      if (cached.length >= 2) routeByTrain.set(tNo, cached);
+    }
+  }
   const directionContext = buildDirectionContext(
     config,
     routeByTrain,
-    cachedStnDetails?.engineeringSection
+    cachedStnDetails?.engineeringSection,
+    allStations
   );
 
   const enriched: TrainBoardItem[] = enrichedRaw.map((row) => {
@@ -832,12 +848,14 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
     (t) => !t.cancelled && t.liveStatus !== 'DEPARTED'
   );
   const isPreviewFallback =
+    coachGuidanceEnabled &&
     strictPriority.length === 0 &&
     config.windowMode === 'PREVIEW_ALL' &&
     Boolean(nonDepartedUpcoming);
 
-  const priorityTrains =
-    strictPriority.length > 0
+  const priorityTrains = !coachGuidanceEnabled
+    ? []
+    : strictPriority.length > 0
       ? strictPriority
       : isPreviewFallback && nonDepartedUpcoming
         ? [nonDepartedUpcoming]
@@ -857,6 +875,7 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
     },
     mode: 'LIVE',
     displayEnabled: true,
+    coachGuidanceEnabled,
     windowMode: config.windowMode,
     rotationSeconds: config.rotationSeconds,
     languageIntervalSeconds: config.languageIntervalSeconds || 8,
