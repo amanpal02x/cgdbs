@@ -9,6 +9,7 @@ import {
   handleGetConfig,
   handleGetStationDetail,
   handleListStations,
+  handleReloadStationScreens,
   handleSearchStations,
   handleSyncStationTrains,
   handleToggleCoachGuidance,
@@ -39,6 +40,12 @@ stationsRouter.post('/stations/:code/sync-trains', requireAuth, handleSyncStatio
 stationsRouter.post('/stations/:code/activate', requireAuth, handleActivateStation);
 stationsRouter.post('/stations/:code/display-power', requireAuth, handleToggleDisplayPower);
 stationsRouter.post('/stations/:code/coach-guidance', requireAuth, handleToggleCoachGuidance);
+stationsRouter.post(
+  '/stations/:code/reload-screens',
+  requireAuth,
+  requireRole('SUPER_ADMIN'),
+  handleReloadStationScreens
+);
 stationsRouter.delete(
   '/stations/:code',
   requireAuth,

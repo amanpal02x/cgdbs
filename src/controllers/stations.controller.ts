@@ -20,8 +20,8 @@ import {
   searchStations,
 } from '../services/railkit.service.js';
 import { computeInferredTrainDirections } from '../services/mapping.service.js';
-import { buildDisplayBoardState } from '../services/scheduler.service.js';
-import { broadcastBoardState } from '../services/sse.service.js';
+import { buildDisplayBoardState, invalidateBoardStateCache } from '../services/scheduler.service.js';
+import { broadcastBoardState, broadcastScreenReload } from '../services/sse.service.js';
 import {
   buildDisplayUrlPath,
   canActorAccessStation,
@@ -642,6 +642,31 @@ export async function handleToggleDisplayPower(req: Request, res: Response) {
 
 export async function handleToggleCoachGuidance(req: Request, res: Response) {
   await toggleStationBooleanFlag(req, res, 'coachGuidanceEnabled');
+}
+
+export async function handleReloadStationScreens(req: Request, res: Response) {
+  const actor = req.authUser!;
+  if (actor.role !== 'SUPER_ADMIN') {
+    res.status(403).json({ error: 'Only Super Admin can remotely reload display screens' });
+    return;
+  }
+
+  const code = String(req.params.code).trim().toUpperCase();
+  const store = loadStationsStore();
+  const target = store.stations.find((s) => s.stationCode === code);
+  if (!target) {
+    res.status(404).json({ error: `Station ${code} not found` });
+    return;
+  }
+
+  invalidateBoardStateCache(code);
+  const { reloadToken, notifiedClients } = broadcastScreenReload(code);
+  res.json({
+    ok: true,
+    stationCode: code,
+    reloadToken,
+    notifiedClients,
+  });
 }
 
 export async function handleDeleteStation(req: Request, res: Response) {

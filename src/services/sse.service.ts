@@ -4,7 +4,38 @@ import { buildDisplayBoardState, invalidateBoardStateCache } from './scheduler.s
 import { loadStationConfig, loadStationsStore } from './station.service.js';
 
 const sseClients = new Map<Response, string | null>();
+const reloadTokenByStation = new Map<string, string>();
 let swrBroadcastTimer: NodeJS.Timeout | null = null;
+
+export function getStationReloadToken(stationCode: string): string {
+  const code = stationCode.trim().toUpperCase();
+  let token = reloadTokenByStation.get(code);
+  if (!token) {
+    token = 'boot';
+    reloadTokenByStation.set(code, token);
+  }
+  return token;
+}
+
+export function broadcastScreenReload(stationCode: string): {
+  reloadToken: string;
+  notifiedClients: number;
+} {
+  const code = stationCode.trim().toUpperCase();
+  const reloadToken = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  reloadTokenByStation.set(code, reloadToken);
+  const activeCode = loadStationConfig()?.stationCode?.trim().toUpperCase() || '';
+  const payload = `event: reload\ndata: ${JSON.stringify({ stationCode: code, reloadToken })}\n\n`;
+  let notifiedClients = 0;
+  for (const [res, pinnedCode] of sseClients.entries()) {
+    const target = pinnedCode || activeCode;
+    if (target === code) {
+      safeWriteSse(res, payload);
+      notifiedClients += 1;
+    }
+  }
+  return { reloadToken, notifiedClients };
+}
 const pendingBroadcastCodes = new Set<string>();
 let broadcastAllPending = false;
 

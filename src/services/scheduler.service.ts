@@ -17,6 +17,7 @@ import {
   toRailKitDateDDMMYYYY,
 } from './railkit.service.js';
 import { getSimulatedTrainsForStation } from './simulator.service.js';
+import { getStationReloadToken } from './sse.service.js';
 import { loadStationsStore } from './station.service.js';
 import type {
   DisplayBoardState,
@@ -232,6 +233,7 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
     new Set((config.hiddenCoachTrains || []).map((t) => String(t).trim()).filter(Boolean))
   );
   const hiddenCoachSet = new Set(hiddenCoachTrains);
+  const reloadToken = getStationReloadToken(config.stationCode);
   const testClockMinutes = parseHHMMToMinutes(config.devTestClockHHMM || undefined);
   const effectiveNowMin = testClockMinutes ?? ist.totalMinutes;
   const effectiveClockStr =
@@ -256,6 +258,7 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
       displayEnabled: false,
       coachGuidanceEnabled,
       hiddenCoachTrains,
+      reloadToken,
       windowMode: config.windowMode,
       rotationSeconds: config.rotationSeconds,
       languageIntervalSeconds: config.languageIntervalSeconds || 8,
@@ -348,6 +351,7 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
       displayEnabled: true,
       coachGuidanceEnabled,
       hiddenCoachTrains,
+      reloadToken,
       windowMode: config.windowMode,
       rotationSeconds: config.rotationSeconds,
       languageIntervalSeconds: config.languageIntervalSeconds || 8,
@@ -946,6 +950,7 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
     displayEnabled: true,
     coachGuidanceEnabled,
     hiddenCoachTrains,
+    reloadToken,
     windowMode: config.windowMode,
     rotationSeconds: config.rotationSeconds,
     languageIntervalSeconds: config.languageIntervalSeconds || 8,
