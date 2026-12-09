@@ -46,6 +46,12 @@ function extractHHMM(raw?: string): string | null {
   return m ? m[1].padStart(5, '0') : null;
 }
 
+function normalizePlatformToken(raw: unknown): string {
+  const cleaned = String(raw || '').replace(/[^\dA-Za-z]/g, '').trim();
+  if (!cleaned || cleaned === '0') return '';
+  return cleaned;
+}
+
 function hasTrainCoachGuidance(train: TrainBoardItem): boolean {
   return (
     train.coachSource !== 'UNAVAILABLE' &&
@@ -281,7 +287,7 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
         expectedArrival: t.expectedArrival,
         delayMinutes: t.delayMinutes,
         etaMinutes: t.etaOffsetMinutes,
-        platform: t.platform || pf.platformNo,
+        platform: t.cancelled ? '-' : normalizePlatformToken(t.platform) || '-',
         cancelled: t.cancelled,
         stage,
         direction,
@@ -426,11 +432,11 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
         effectiveNowMin
       );
       const configuredStop = config.stoppingTrains.find((st) => st.trainNo === trainNo);
-      const rawPf = String(t.platform || configuredStop?.defaultPlatform || '1').replace(
-        /[^\dA-Za-z]/g,
-        ''
-      );
-      let platformNo = rawPf || '1';
+      let platformNo = cancelled
+        ? '-'
+        : normalizePlatformToken(t.platform) ||
+          normalizePlatformToken(configuredStop?.defaultPlatform) ||
+          '';
 
       let liveTrain: any = null;
       let liveTrainV2: any = null;
@@ -557,9 +563,11 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
             ) {
               delayMinutes = Math.max(0, Math.round(v2TargetStop.departure.delay));
             }
-            const v2Pf = String(v2TargetStop.platform || '').replace(/[^\dA-Za-z]/g, '');
-            if (v2Pf) {
-              platformNo = v2Pf;
+            if (!cancelled) {
+              const v2Pf = normalizePlatformToken(v2TargetStop.platform);
+              if (v2Pf) {
+                platformNo = v2Pf;
+              }
             }
           }
         } else if (liveStatus === 'ARRIVED') {
@@ -699,7 +707,7 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
       expectedArrival,
       delayMinutes,
       etaMinutes,
-      platform: platformNo || pf.platformNo,
+      platform: cancelled ? '-' : platformNo || '-',
       cancelled,
       liveStatus,
       stage,
