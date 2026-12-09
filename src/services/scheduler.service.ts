@@ -38,8 +38,24 @@ function getCurrentIstHHMM(): { totalMinutes: number; formatted: string } {
   };
 }
 
-const UPCOMING_WINDOW_MAX_MIN = 240; // 4-hour expected arrival horizon
+const UPCOMING_HORIZON_STEPS_MIN = [240, 360, 480] as const; // 4h -> 6h -> 8h fallback
 const MAX_ENRICHED_TRAINS = 40;
+
+function selectUpcomingTrainsWithFallback(enriched: TrainBoardItem[]): TrainBoardItem[] {
+  for (const horizonMin of UPCOMING_HORIZON_STEPS_MIN) {
+    const matched = enriched.filter((t) => {
+      if (t.statusNote === 'Dev Test Override') return true;
+      if (t.liveStatus === 'DEPARTED') return t.etaMinutes !== null && t.etaMinutes >= -3;
+      if (t.liveStatus === 'ARRIVED') return true;
+      if (t.etaMinutes === null) return true;
+      return t.etaMinutes >= -10 && t.etaMinutes <= horizonMin;
+    });
+    if (matched.length > 0) {
+      return matched;
+    }
+  }
+  return [];
+}
 
 function extractHHMM(raw?: string): string | null {
   if (!raw) return null;
@@ -410,6 +426,7 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
     if (cached.length > 0) routeByTrain.set(st.trainNo, cached);
   }
 
+  const maxHorizonMin = UPCOMING_HORIZON_STEPS_MIN[UPCOMING_HORIZON_STEPS_MIN.length - 1];
   const windowCandidates = preSorted
     .filter((t) => {
       const eta = computeEtaMinutes(
@@ -417,7 +434,7 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
         effectiveNowMin
       );
       if (eta === null) return true;
-      return eta >= -15 && eta <= UPCOMING_WINDOW_MAX_MIN + 10;
+      return eta >= -15 && eta <= maxHorizonMin + 10;
     })
     .slice(0, MAX_ENRICHED_TRAINS);
 
@@ -908,13 +925,7 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
     return a.etaMinutes - b.etaMinutes;
   });
 
-  const upcomingTrains = enriched.filter((t) => {
-    if (t.statusNote === 'Dev Test Override') return true;
-    if (t.liveStatus === 'DEPARTED') return t.etaMinutes !== null && t.etaMinutes >= -3;
-    if (t.liveStatus === 'ARRIVED') return true;
-    if (t.etaMinutes === null) return true;
-    return t.etaMinutes >= -10 && t.etaMinutes <= UPCOMING_WINDOW_MAX_MIN;
-  });
+  const upcomingTrains = selectUpcomingTrainsWithFallback(enriched);
 
   const strictPriority = upcomingTrains.filter(
     (t) => t.stage === 'PRIORITY' && !t.cancelled && !hiddenCoachSet.has(t.trainNo.trim())

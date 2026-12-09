@@ -211,6 +211,7 @@ interface CachedCallOptions {
   staleWhileRevalidate?: boolean;
   maxStaleMs?: number;
   timeoutMs?: number;
+  trackHealth?: boolean;
 }
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
@@ -283,8 +284,10 @@ async function cachedCall<T>(
           return res.data as T;
         } else {
           const errMsg = res?.error || 'RailKit request failed';
-          health.status = 'ERROR';
-          health.lastError = errMsg;
+          if (options.trackHealth !== false) {
+            health.status = 'ERROR';
+            health.lastError = errMsg;
+          }
           if (/limit|quota|429/i.test(errMsg)) {
             quotaBlockedUntil = Date.now() + 15 * 60 * 1000;
           }
@@ -292,8 +295,10 @@ async function cachedCall<T>(
         }
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);
-        health.status = 'ERROR';
-        health.lastError = errMsg;
+        if (options.trackHealth !== false) {
+          health.status = 'ERROR';
+          health.lastError = errMsg;
+        }
         if (/limit|quota|429/i.test(errMsg)) {
           quotaBlockedUntil = Date.now() + 15 * 60 * 1000;
         }
@@ -619,7 +624,7 @@ export async function fetchStationDetails(stationCode: string) {
     `station:${code}`,
     7 * 24 * 60 * 60 * 1000,
     () => stationByCode(code),
-    { staleWhileRevalidate: true, maxStaleMs: 30 * 24 * 60 * 60 * 1000 }
+    { staleWhileRevalidate: true, maxStaleMs: 30 * 24 * 60 * 60 * 1000, trackHealth: false }
   );
 }
 
@@ -711,7 +716,7 @@ export async function fetchLiveAtStation(
     `live:${code}:${hours}`,
     ttlMs,
     () => liveAtStation(code, hours),
-    { staleWhileRevalidate: true }
+    { staleWhileRevalidate: true, maxStaleMs: 30 * 60 * 1000 }
   );
   if (data?.summary) {
     health.liveSummary = data.summary;
@@ -725,7 +730,7 @@ export async function fetchStationTimetable(stationCode: string) {
     `timetable:${code}`,
     7 * 24 * 60 * 60 * 1000,
     () => trainTimetableAtStation(code),
-    { staleWhileRevalidate: true, maxStaleMs: 30 * 24 * 60 * 60 * 1000 }
+    { staleWhileRevalidate: true, maxStaleMs: 30 * 24 * 60 * 60 * 1000, trackHealth: false }
   );
 }
 
@@ -741,7 +746,7 @@ export async function fetchTrainInfo(trainNumber: string) {
     `info:${no}`,
     7 * 24 * 60 * 60 * 1000,
     () => getTrainInfo(no),
-    { staleWhileRevalidate: true, maxStaleMs: 30 * 24 * 60 * 60 * 1000 }
+    { staleWhileRevalidate: true, maxStaleMs: 30 * 24 * 60 * 60 * 1000, trackHealth: false }
   );
 }
 
@@ -763,7 +768,7 @@ export async function fetchLiveTrainV2(trainNumber: string, dateDDMMYYYY: string
     `trackv2:${no}:${dateDDMMYYYY}`,
     3 * 60 * 1000,
     () => trackTrainV2(no, dateDDMMYYYY),
-    { staleWhileRevalidate: true }
+    { staleWhileRevalidate: true, maxStaleMs: 20 * 60 * 1000 }
   );
 }
 
@@ -793,7 +798,7 @@ export async function fetchRecentTrainHistoryCoaches(trainNumber: string) {
       }
       return { success: false, error: 'No recent history coach composition' };
     },
-    { staleWhileRevalidate: true, maxStaleMs: 30 * 24 * 60 * 60 * 1000 }
+    { staleWhileRevalidate: true, maxStaleMs: 30 * 24 * 60 * 60 * 1000, trackHealth: false }
   );
 }
 
