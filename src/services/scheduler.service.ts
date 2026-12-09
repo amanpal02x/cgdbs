@@ -275,7 +275,10 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
     const items: TrainBoardItem[] = simTrains.map((t) => {
       const stage = classifyStage(t.etaOffsetMinutes, t.cancelled);
       const { direction, source: dirSource } = resolveDirection(t.trainNo, t.routeCodes, config);
-      const pf = getPlatformConfig(t.platform, config);
+      const simConfigured = config.stoppingTrains.find((st) => st.trainNo === t.trainNo);
+      const simManualPf = normalizePlatformToken(simConfigured?.defaultPlatform);
+      const simPlatform = t.cancelled ? '-' : simManualPf || normalizePlatformToken(t.platform) || '-';
+      const pf = getPlatformConfig(simPlatform, config);
       const { zones, mappedCoaches, exceedsPlatform } = mapCoachesToZones(t.coachPosition, direction, pf);
       return {
         trainNo: t.trainNo,
@@ -290,7 +293,7 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
         expectedArrival: t.expectedArrival,
         delayMinutes: t.delayMinutes,
         etaMinutes: t.etaOffsetMinutes,
-        platform: t.cancelled ? '-' : normalizePlatformToken(t.platform) || '-',
+        platform: simPlatform,
         cancelled: t.cancelled,
         stage,
         direction,
@@ -436,11 +439,10 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
         effectiveNowMin
       );
       const configuredStop = config.stoppingTrains.find((st) => st.trainNo === trainNo);
+      const manualPlatformNo = normalizePlatformToken(configuredStop?.defaultPlatform);
       let platformNo = cancelled
         ? '-'
-        : normalizePlatformToken(t.platform) ||
-          normalizePlatformToken(configuredStop?.defaultPlatform) ||
-          '';
+        : manualPlatformNo || normalizePlatformToken(t.platform) || '';
 
       let liveTrain: any = null;
       let liveTrainV2: any = null;
@@ -567,7 +569,7 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
             ) {
               delayMinutes = Math.max(0, Math.round(v2TargetStop.departure.delay));
             }
-            if (!cancelled) {
+            if (!cancelled && !manualPlatformNo) {
               const v2Pf = normalizePlatformToken(v2TargetStop.platform);
               if (v2Pf) {
                 platformNo = v2Pf;
