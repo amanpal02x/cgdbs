@@ -1,4 +1,10 @@
-import { DEFAULT_CUSTOM_RAKES } from '../config/presets.js';
+import {
+  DEFAULT_CUSTOM_RAKES,
+  DEFAULT_LEFT_END_LABEL,
+  DEFAULT_RIGHT_END_LABEL,
+  DEFAULT_ZONE1_AT,
+  sanitizeCoachGuidanceWindowMinutes,
+} from '../config/presets.js';
 import {
   buildDirectionContext,
   getPlatformConfig,
@@ -260,6 +266,13 @@ export async function buildDisplayBoardState(config: StationConfig): Promise<Dis
 async function computeDisplayBoardState(config: StationConfig): Promise<DisplayBoardState> {
   const ist = getCurrentIstHHMM();
   const coachGuidanceEnabled = config.coachGuidanceEnabled !== false;
+  const coachGuidanceWindowMinutes = sanitizeCoachGuidanceWindowMinutes(
+    config.coachGuidanceWindowMinutes
+  );
+  const stationLeftEndLabel = (config.leftEndLabel || DEFAULT_LEFT_END_LABEL).trim();
+  const stationRightEndLabel = (config.rightEndLabel || DEFAULT_RIGHT_END_LABEL).trim();
+  const zone1At: 'DOWN' | 'UP' =
+    config.zone1At === 'UP' || config.zone1At === 'DOWN' ? config.zone1At : DEFAULT_ZONE1_AT;
   const hiddenCoachTrains = Array.from(
     new Set((config.hiddenCoachTrains || []).map((t) => String(t).trim()).filter(Boolean))
   );
@@ -284,10 +297,14 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
         division: config.division,
         upTowardsLabel: config.upTowardsLabel,
         downTowardsLabel: config.downTowardsLabel,
+        leftEndLabel: stationLeftEndLabel,
+        rightEndLabel: stationRightEndLabel,
+        zone1At,
       },
       mode: config.demoMode,
       displayEnabled: false,
       coachGuidanceEnabled,
+      coachGuidanceWindowMinutes,
       hiddenCoachTrains,
       reloadToken,
       windowMode: config.windowMode,
@@ -310,7 +327,13 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
       const simManualPf = normalizePlatformToken(simConfigured?.defaultPlatform);
       const simPlatform = t.cancelled ? '-' : simManualPf || normalizePlatformToken(t.platform) || '-';
       const pf = getPlatformConfig(simPlatform, config);
-      const { zones, mappedCoaches, exceedsPlatform } = mapCoachesToZones(t.coachPosition, direction, pf);
+      const { zones, mappedCoaches, exceedsPlatform } = mapCoachesToZones(
+        t.coachPosition,
+        direction,
+        pf,
+        t.trainType,
+        zone1At
+      );
       return {
         trainNo: t.trainNo,
         trainName: t.trainName,
@@ -380,10 +403,14 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
         division: config.division,
         upTowardsLabel: config.upTowardsLabel,
         downTowardsLabel: config.downTowardsLabel,
+        leftEndLabel: stationLeftEndLabel,
+        rightEndLabel: stationRightEndLabel,
+        zone1At,
       },
       mode: 'SIMULATED',
       displayEnabled: true,
       coachGuidanceEnabled,
+      coachGuidanceWindowMinutes,
       hiddenCoachTrains,
       reloadToken,
       windowMode: config.windowMode,
@@ -741,7 +768,8 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
       rawCoaches,
       direction,
       pf,
-      t.trainType
+      t.trainType,
+      zone1At
     );
 
     return {
@@ -898,7 +926,8 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
       rawOverrideCoaches,
       resolvedDirection,
       pf,
-      existingItem?.trainType
+      existingItem?.trainType,
+      zone1At
     );
 
     const testItem: TrainBoardItem = {
@@ -988,10 +1017,14 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
       division: config.division,
       upTowardsLabel: config.upTowardsLabel,
       downTowardsLabel: config.downTowardsLabel,
+      leftEndLabel: stationLeftEndLabel,
+      rightEndLabel: stationRightEndLabel,
+      zone1At,
     },
     mode: 'LIVE',
     displayEnabled: true,
     coachGuidanceEnabled,
+    coachGuidanceWindowMinutes,
     hiddenCoachTrains,
     reloadToken,
     windowMode: config.windowMode,

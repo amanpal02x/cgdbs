@@ -379,7 +379,8 @@ export function mapCoachesToZones(
   rawCoaches: RawCoachInput[],
   direction: Direction,
   platform: PlatformConfig,
-  trainType?: string
+  trainType?: string,
+  zone1At: 'DOWN' | 'UP' = 'DOWN'
 ): {
   zones: ZoneGuidance[];
   mappedCoaches: MappedCoach[];
@@ -403,7 +404,14 @@ export function mapCoachesToZones(
       return token.length > 0 && token !== 'X';
     })
     .sort((a, b) => Number(a.position ?? 0) - Number(b.position ?? 0));
-  const classified = sorted.map(classifyCoach);
+  let classified = sorted.map(classifyCoach);
+  if (
+    classified.length > 1 &&
+    classified[classified.length - 1].isEngine &&
+    !classified[0].isEngine
+  ) {
+    classified = [...classified].reverse();
+  }
 
   const hasExplicitEngine = classified.some((c) => c.isEngine);
   const typeIsMemu = /^(MEMU|EMU|DEMU)/i.test(trainType || '');
@@ -411,6 +419,7 @@ export function mapCoachesToZones(
 
   let cursorDist = !hasExplicitEngine && !isMemuRake ? 20.0 : 0.0;
   const offset = direction === 'UP' ? platform.upOffsetM : platform.downOffsetM;
+  const engineStartsAtLeft = direction === zone1At;
 
   const mappedCoaches: MappedCoach[] = [];
   let exceedsPlatform = false;
@@ -423,7 +432,7 @@ export function mapCoachesToZones(
     let startM: number;
     let endM: number;
 
-    if (direction === 'UP') {
+    if (engineStartsAtLeft) {
       startM = offset + distStart;
       endM = offset + distEnd;
     } else {

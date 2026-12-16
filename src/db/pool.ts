@@ -45,7 +45,7 @@ export function createPoolFromUrl(connStr: string): pg.Pool {
     )
     .replace(/[?&]$/, '');
 
-  return new Pool({
+  const nextPool = new Pool({
     connectionString: sanitizedUrl,
     ...(shouldUseSsl(connStr) ? { ssl: { rejectUnauthorized: false } } : {}),
     max: 15,
@@ -54,6 +54,10 @@ export function createPoolFromUrl(connStr: string): pg.Pool {
     keepAlive: true,
     keepAliveInitialDelayMillis: 10_000,
   });
+  nextPool.on('error', (err) => {
+    console.error('PostgreSQL pool idle error:', err.message);
+  });
+  return nextPool;
 }
 
 export function setPoolInstance(nextPool: pg.Pool | null, ready: boolean) {

@@ -11,10 +11,7 @@ import { hydrateStationsStoreFromDb, loadStationsStore } from './services/statio
 
 async function startServer() {
   await initDatabase();
-  await Promise.all([
-    hydrateStationsStoreFromDb(),
-    hydrateRailkitCacheFromDb(),
-  ]);
+  await hydrateStationsStoreFromDb();
 
   const app = createApp();
   const store = loadStationsStore();
@@ -24,12 +21,18 @@ async function startServer() {
     console.log(
       `CoachGuide server listening on http://localhost:${ENV.PORT} (Stations: ${store.stations.length}, Storage: ${isDatabaseReady() ? 'PostgreSQL' : 'Local JSON'})`
     );
-    // Warm up users, divisions, and initial board snapshots in the background
-    void Promise.allSettled([
-      listUsers(),
-      listDivisions(),
-      warmStationsBoards(4),
-    ]);
+    // Hydrate RailKit cache, users, divisions, and initial boards without delaying HTTP readiness
+    void hydrateRailkitCacheFromDb()
+      .catch((err) => {
+        console.error('Background RailKit DB cache hydration failed:', err);
+      })
+      .finally(() => {
+        void Promise.allSettled([
+          listUsers(),
+          listDivisions(),
+          warmStationsBoards(4),
+        ]);
+      });
   });
 }
 

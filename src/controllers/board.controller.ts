@@ -197,6 +197,7 @@ export async function handleDashboardSummary(req: Request, res: Response) {
       platformCount: s.platforms.length,
       stoppingTrainCount: s.stoppingTrains.length,
       displayEnabled: s.displayEnabled !== false,
+      coachGuidanceWindowMinutes: s.coachGuidanceWindowMinutes ?? 30,
       displayPath: buildDisplayUrlPath(s),
     })),
     upcomingArrivals,

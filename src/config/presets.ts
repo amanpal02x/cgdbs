@@ -64,6 +64,22 @@ export const DEFAULT_CUSTOM_RAKES: Record<string, string[]> = {
   ],
 };
 
+export const DEFAULT_COACH_GUIDANCE_WINDOW_MINUTES = 30;
+export const DEFAULT_LEFT_END_LABEL = 'HWH END';
+export const DEFAULT_RIGHT_END_LABEL = 'BSP END';
+export const DEFAULT_ZONE1_AT: 'DOWN' | 'UP' = 'DOWN';
+
+export function sanitizeCoachGuidanceWindowMinutes(raw: unknown): number {
+  if (raw === undefined || raw === null || raw === '') {
+    return DEFAULT_COACH_GUIDANCE_WINDOW_MINUTES;
+  }
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0) {
+    return DEFAULT_COACH_GUIDANCE_WINDOW_MINUTES;
+  }
+  return Math.max(5, Math.min(240, Math.round(num)));
+}
+
 function sanitizeCustomRakes(
   raw?: Record<string, string[]>
 ): Record<string, string[]> {
@@ -156,6 +172,15 @@ export function getDefaultStationConfig(
     displayToken: overrides?.displayToken || generateDisplayToken(),
     displayEnabled: overrides?.displayEnabled ?? true,
     coachGuidanceEnabled: overrides?.coachGuidanceEnabled ?? true,
+    coachGuidanceWindowMinutes: sanitizeCoachGuidanceWindowMinutes(
+      overrides?.coachGuidanceWindowMinutes
+    ),
+    leftEndLabel: (overrides?.leftEndLabel || DEFAULT_LEFT_END_LABEL).trim(),
+    rightEndLabel: (overrides?.rightEndLabel || DEFAULT_RIGHT_END_LABEL).trim(),
+    zone1At:
+      overrides?.zone1At === 'UP' || overrides?.zone1At === 'DOWN'
+        ? overrides.zone1At
+        : DEFAULT_ZONE1_AT,
     upTowardsLabel: overrides?.upTowardsLabel || 'UP Side',
     downTowardsLabel: overrides?.downTowardsLabel || 'DOWN Side',
     upNeighborCodes: overrides?.upNeighborCodes || [],
@@ -195,6 +220,15 @@ export function normalizeStationConfig(cfg: Partial<StationConfig>): StationConf
     displayToken: cfg.displayToken || base.displayToken || generateDisplayToken(),
     displayEnabled: cfg.displayEnabled ?? base.displayEnabled ?? true,
     coachGuidanceEnabled: cfg.coachGuidanceEnabled ?? base.coachGuidanceEnabled ?? true,
+    coachGuidanceWindowMinutes: sanitizeCoachGuidanceWindowMinutes(
+      cfg.coachGuidanceWindowMinutes ?? base.coachGuidanceWindowMinutes
+    ),
+    leftEndLabel: (cfg.leftEndLabel || base.leftEndLabel || DEFAULT_LEFT_END_LABEL).trim(),
+    rightEndLabel: (cfg.rightEndLabel || base.rightEndLabel || DEFAULT_RIGHT_END_LABEL).trim(),
+    zone1At:
+      cfg.zone1At === 'UP' || cfg.zone1At === 'DOWN'
+        ? cfg.zone1At
+        : DEFAULT_ZONE1_AT,
     upNeighborCodes: Array.isArray(cfg.upNeighborCodes)
       ? cfg.upNeighborCodes.map((s) => s.trim().toUpperCase()).filter(Boolean)
       : base.upNeighborCodes,
