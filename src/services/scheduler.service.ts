@@ -1,3 +1,4 @@
+import { DEFAULT_CUSTOM_RAKES } from '../config/presets.js';
 import {
   buildDirectionContext,
   getPlatformConfig,
@@ -85,6 +86,20 @@ function orderPriorityTrainsForGuidance(trains: TrainBoardItem[]): TrainBoardIte
     else withoutGuidance.push(t);
   }
   return [...withGuidance, ...withoutGuidance];
+}
+
+function rakeLabelsToRawCoaches(labels: string[]): RawCoachInput[] {
+  return labels
+    .map((label) => String(label || '').trim().toUpperCase())
+    .filter((label) => label.length > 0 && label !== 'X')
+    .map((label, cIdx) => {
+      const normalized = label === 'L' ? 'ENG' : label;
+      return {
+        type: normalized,
+        number: normalized,
+        position: String(cIdx),
+      };
+    });
 }
 
 function pickTrainArrivalTimes(t: any): {
@@ -438,6 +453,14 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
     })
     .slice(0, MAX_ENRICHED_TRAINS);
 
+  let activeCounter = 0;
+  const activeRankByIdx = windowCandidates.map((candidate) => {
+    if (Boolean(candidate.cancelled)) return -1;
+    const rank = activeCounter;
+    activeCounter += 1;
+    return rank;
+  });
+
   const enrichedRaw = await Promise.all(
     windowCandidates.map(async (t, idx) => {
       const trainNo = String(t.trainNo || '').trim();
@@ -469,15 +492,18 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
       let v1TargetStop: any = null;
       let v2TargetStop: any = null;
 
+      const activeRank = activeRankByIdx[idx];
       const shouldFetchDetails =
+        !cancelled &&
         /^\d{5}$/.test(trainNo) &&
-        ((config.windowMode === 'PREVIEW_ALL' && idx === 0) ||
-          (idx < 2 && (etaMinutes === null || etaMinutes <= 120)));
+        ((config.windowMode === 'PREVIEW_ALL' && activeRank === 0) ||
+          (activeRank >= 0 && activeRank < 5 && (etaMinutes === null || etaMinutes <= 240)));
 
       const shouldFetchV2Live =
         !cancelled &&
         /^\d{5}$/.test(trainNo) &&
-        idx < 2 &&
+        activeRank >= 0 &&
+        activeRank < 3 &&
         etaMinutes !== null &&
         etaMinutes <= 60;
 
@@ -624,11 +650,16 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
       const stage = classifyStage(etaMinutes, cancelled, liveStatus);
       const pf = getPlatformConfig(platformNo, config);
 
-      let rawCoaches = extractCoachesAtStation(liveTrain, config.stationCode);
+      let rawCoaches = !cancelled ? extractCoachesAtStation(liveTrain, config.stationCode) : [];
       let coachSource: TrainBoardItem['coachSource'] =
         rawCoaches.length > 0 ? 'LIVE_API' : 'UNAVAILABLE';
 
-      if (rawCoaches.length === 0 && shouldFetchDetails) {
+      if (!cancelled && rawCoaches.length === 0 && config.customRakes[trainNo]?.length) {
+        rawCoaches = rakeLabelsToRawCoaches(config.customRakes[trainNo]);
+        if (rawCoaches.length > 0) coachSource = 'CONFIGURED_RAKE';
+      }
+
+      if (!cancelled && rawCoaches.length === 0 && shouldFetchDetails) {
         const hist = await fetchRecentTrainHistoryCoaches(trainNo);
         if (Array.isArray(hist?.coachPosition) && hist.coachPosition.length > 0) {
           rawCoaches = hist.coachPosition;
@@ -636,13 +667,9 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
         }
       }
 
-      if (rawCoaches.length === 0 && config.customRakes[trainNo]?.length) {
-        rawCoaches = config.customRakes[trainNo].map((label, cIdx) => ({
-          type: label,
-          number: label,
-          position: String(cIdx),
-        }));
-        coachSource = 'CONFIGURED_RAKE';
+      if (!cancelled && rawCoaches.length === 0 && DEFAULT_CUSTOM_RAKES[trainNo]?.length) {
+        rawCoaches = rakeLabelsToRawCoaches(DEFAULT_CUSTOM_RAKES[trainNo]);
+        if (rawCoaches.length > 0) coachSource = 'CONFIGURED_RAKE';
       }
 
       return {
@@ -844,12 +871,8 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
     let ovCoachSource: TrainBoardItem['coachSource'] = 'UNAVAILABLE';
 
     if (ov.coaches && ov.coaches.length > 0) {
-      rawOverrideCoaches = ov.coaches.map((label, i) => ({
-        type: label,
-        number: label,
-        position: String(i),
-      }));
-      ovCoachSource = 'CONFIGURED_RAKE';
+      rawOverrideCoaches = rakeLabelsToRawCoaches(ov.coaches);
+      ovCoachSource = rawOverrideCoaches.length > 0 ? 'CONFIGURED_RAKE' : 'UNAVAILABLE';
     } else if (existingItem && existingItem.mappedCoaches.length > 0) {
       rawOverrideCoaches = existingItem.mappedCoaches.map((c, i) => ({
         type: c.coachClass,
@@ -857,11 +880,18 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
         position: String(i),
       }));
       ovCoachSource = existingItem.coachSource;
+    } else if (config.customRakes[ov.trainNo]?.length) {
+      rawOverrideCoaches = rakeLabelsToRawCoaches(config.customRakes[ov.trainNo]);
+      if (rawOverrideCoaches.length > 0) ovCoachSource = 'CONFIGURED_RAKE';
     } else if (needAutoHistoryCoaches && prefetchedHist) {
       if (Array.isArray(prefetchedHist?.coachPosition) && prefetchedHist.coachPosition.length > 0) {
         rawOverrideCoaches = prefetchedHist.coachPosition;
         ovCoachSource = 'HISTORY_API';
       }
+    }
+    if (rawOverrideCoaches.length === 0 && DEFAULT_CUSTOM_RAKES[ov.trainNo]?.length) {
+      rawOverrideCoaches = rakeLabelsToRawCoaches(DEFAULT_CUSTOM_RAKES[ov.trainNo]);
+      if (rawOverrideCoaches.length > 0) ovCoachSource = 'CONFIGURED_RAKE';
     }
 
     const { zones, mappedCoaches, exceedsPlatform } = mapCoachesToZones(

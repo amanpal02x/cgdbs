@@ -11,6 +11,78 @@ export const PLATFORM_PRESETS: Record<
   LONG_600: { label: 'Long Express (600m · 6 Zones)', lengthM: 600, zoneCount: 6 },
 };
 
+export const DEFAULT_CUSTOM_RAKES: Record<string, string[]> = {
+  '18239': [
+    'ENG',
+    'SLR',
+    'GS',
+    'GS',
+    'S1',
+    'S2',
+    'S3',
+    'S4',
+    'S5',
+    'S6',
+    'S7',
+    'M1',
+    'B1',
+    'B2',
+    'B3',
+    'B4',
+    'B5',
+    'A1',
+    'A2',
+    'HA1',
+    'GS',
+    'GS',
+    'EOG',
+  ],
+  '18240': [
+    'ENG',
+    'EOG',
+    'GS',
+    'GS',
+    'HA1',
+    'A2',
+    'A1',
+    'B5',
+    'B4',
+    'B3',
+    'B2',
+    'B1',
+    'M1',
+    'S7',
+    'S6',
+    'S5',
+    'S4',
+    'S3',
+    'S2',
+    'S1',
+    'GS',
+    'GS',
+    'SLR',
+  ],
+};
+
+function sanitizeCustomRakes(
+  raw?: Record<string, string[]>
+): Record<string, string[]> {
+  if (!raw || typeof raw !== 'object') return {};
+  const cleaned: Record<string, string[]> = {};
+  for (const [trainNo, coaches] of Object.entries(raw)) {
+    const key = String(trainNo).trim();
+    if (!key || !Array.isArray(coaches)) continue;
+    const normalized = coaches
+      .map((c) => String(c || '').trim().toUpperCase())
+      .filter((c) => c.length > 0 && c !== 'X')
+      .map((c) => (c === 'L' ? 'ENG' : c));
+    if (normalized.length > 0) {
+      cleaned[key] = normalized;
+    }
+  }
+  return cleaned;
+}
+
 const ZONE_COLORS = [
   '#3B82F6',
   '#10B981',
@@ -133,6 +205,7 @@ export function normalizeStationConfig(cfg: Partial<StationConfig>): StationConf
     hiddenCoachTrains: Array.isArray(cfg.hiddenCoachTrains)
       ? Array.from(new Set(cfg.hiddenCoachTrains.map((s) => String(s).trim()).filter(Boolean)))
       : base.hiddenCoachTrains,
+    customRakes: sanitizeCustomRakes(cfg.customRakes ?? base.customRakes),
     platforms: platformsInput.map((pf) => {
       const preset = pf.preset || (pf.lengthM || pf.zoneCount ? 'CUSTOM' : 'STANDARD_550');
       const presetDims = preset === 'CUSTOM' ? null : PLATFORM_PRESETS[preset];

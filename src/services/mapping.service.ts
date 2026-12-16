@@ -337,9 +337,13 @@ function classifyCoach(raw: RawCoachInput): {
 
   const isEngine =
     label === 'ENG' ||
+    label === 'ENGINE' ||
     label === 'LOCO' ||
+    label === 'L' ||
     type === 'ENG' ||
+    type === 'ENGINE' ||
     type === 'LOCO' ||
+    type === 'L' ||
     /^(WAP|WAG|WDP|WDG|WDM)/.test(label);
 
   const isMemuUnit =
@@ -393,7 +397,12 @@ export function mapCoachesToZones(
     return { zones: emptyZones, mappedCoaches: [], exceedsPlatform: false };
   }
 
-  const sorted = [...rawCoaches].sort((a, b) => Number(a.position ?? 0) - Number(b.position ?? 0));
+  const sorted = [...rawCoaches]
+    .filter((c) => {
+      const token = String(c.number || c.type || '').trim().toUpperCase();
+      return token.length > 0 && token !== 'X';
+    })
+    .sort((a, b) => Number(a.position ?? 0) - Number(b.position ?? 0));
   const classified = sorted.map(classifyCoach);
 
   const hasExplicitEngine = classified.some((c) => c.isEngine);
