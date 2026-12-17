@@ -21,6 +21,7 @@ import {
   getApiHealth,
   getCachedStationDetails,
   getCachedTrainRouteCodes,
+  getLiveCacheSavedAt,
   toRailKitDateDDMMYYYY,
 } from './railkit.service.js';
 import { getSimulatedTrainsForStation } from './simulator.service.js';
@@ -228,6 +229,7 @@ const lastNearestEtaByStation = new Map<string, number | null>();
 const BOARD_STATE_TTL_MS = 10_000;
 const boardStateCache = new Map<string, { state: DisplayBoardState; expiresAt: number }>();
 const boardStateInflight = new Map<string, Promise<DisplayBoardState>>();
+const lastKnownGoodBoard = new Map<string, DisplayBoardState>();
 
 export function invalidateBoardStateCache(stationCode?: string) {
   if (stationCode) {
@@ -288,6 +290,10 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
   if (config.displayEnabled === false) {
     return {
       generatedAt: new Date().toISOString(),
+      dataUpdatedAt:
+        config.demoMode === 'SIMULATED'
+          ? new Date().toISOString()
+          : getLiveCacheSavedAt(config.stationCode, 8) || getApiHealth().lastSuccessAt || null,
       istTime: effectiveClockStr,
       station: {
         code: config.stationCode,
@@ -394,6 +400,7 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
     const health = getApiHealth();
     return {
       generatedAt: new Date().toISOString(),
+      dataUpdatedAt: new Date().toISOString(),
       istTime: ist.formatted,
       station: {
         code: config.stationCode,
@@ -524,15 +531,13 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
         !cancelled &&
         /^\d{5}$/.test(trainNo) &&
         ((config.windowMode === 'PREVIEW_ALL' && activeRank === 0) ||
-          (activeRank >= 0 && activeRank < 5 && (etaMinutes === null || etaMinutes <= 240)));
+          (activeRank >= 0 && activeRank < 8 && (etaMinutes === null || etaMinutes <= 240)));
 
       const shouldFetchV2Live =
         !cancelled &&
         /^\d{5}$/.test(trainNo) &&
-        activeRank >= 0 &&
-        activeRank < 3 &&
-        etaMinutes !== null &&
-        etaMinutes <= 60;
+        ((config.windowMode === 'PREVIEW_ALL' && activeRank === 0) ||
+          (activeRank >= 0 && activeRank < 8 && (etaMinutes === null || etaMinutes <= 240)));
 
       if (shouldFetchDetails || shouldFetchV2Live) {
         const journeyDate = toRailKitDateDDMMYYYY(t.runDate);
@@ -1006,8 +1011,33 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
         ? [nonDepartedUpcoming]
         : [];
 
-  return {
+  const stationKey = config.stationCode.trim().toUpperCase();
+  const dataUpdatedAt =
+    getLiveCacheSavedAt(config.stationCode, 8) || getApiHealth().lastSuccessAt || null;
+
+  if (!liveStation && upcomingTrains.length === 0) {
+    const prevGood = lastKnownGoodBoard.get(stationKey);
+    if (prevGood && prevGood.upcomingTrains.length > 0) {
+      return {
+        ...prevGood,
+        generatedAt: new Date().toISOString(),
+        istTime: effectiveClockStr,
+        coachGuidanceEnabled,
+        coachGuidanceWindowMinutes,
+        hiddenCoachTrains,
+        reloadToken,
+        windowMode: config.windowMode,
+        rotationSeconds: config.rotationSeconds,
+        languageIntervalSeconds: config.languageIntervalSeconds || 8,
+        announcementText: config.announcementText,
+        apiHealth: getApiHealth(),
+      };
+    }
+  }
+
+  const nextState: DisplayBoardState = {
     generatedAt: new Date().toISOString(),
+    dataUpdatedAt,
     istTime: effectiveClockStr,
     station: {
       code: config.stationCode,
@@ -1036,4 +1066,10 @@ async function computeDisplayBoardState(config: StationConfig): Promise<DisplayB
     priorityTrains,
     isPreviewFallback,
   };
+
+  if (liveStation || upcomingTrains.length > 0) {
+    lastKnownGoodBoard.set(stationKey, nextState);
+  }
+
+  return nextState;
 }

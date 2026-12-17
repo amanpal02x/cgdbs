@@ -38,6 +38,38 @@ export function broadcastScreenReload(stationCode: string): {
 }
 const pendingBroadcastCodes = new Set<string>();
 let broadcastAllPending = false;
+const lastBroadcastSignatureByStation = new Map<string, string>();
+
+function buildBoardSignature(state: Awaited<ReturnType<typeof buildDisplayBoardState>>): string {
+  return JSON.stringify({
+    dataUpdatedAt: state.dataUpdatedAt ?? null,
+    mode: state.mode,
+    displayEnabled: state.displayEnabled,
+    coachGuidanceEnabled: state.coachGuidanceEnabled,
+    coachGuidanceWindowMinutes: state.coachGuidanceWindowMinutes,
+    hiddenCoachTrains: state.hiddenCoachTrains,
+    reloadToken: state.reloadToken,
+    windowMode: state.windowMode,
+    languageIntervalSeconds: state.languageIntervalSeconds,
+    announcementText: state.announcementText,
+    isPreviewFallback: state.isPreviewFallback,
+    station: state.station,
+    upcoming: state.upcomingTrains.map((t) => [
+      t.trainNo,
+      t.trainName,
+      t.expectedArrival,
+      t.scheduledArrival,
+      t.delayMinutes,
+      t.platform,
+      t.cancelled,
+      t.liveStatus,
+      t.direction,
+      t.coachSource,
+      t.mappedCoaches.map((c) => c.label),
+    ]),
+    priority: state.priorityTrains.map((t) => t.trainNo),
+  });
+}
 
 registerCacheUpdateListener((key) => {
   if (!key.startsWith('live:') && !key.startsWith('track:') && !key.startsWith('trackv2:')) {
@@ -61,13 +93,13 @@ registerCacheUpdateListener((key) => {
       pendingBroadcastCodes.clear();
       broadcastAllPending = false;
       if (runAll) {
-        void broadcastBoardState();
+        void broadcastBoardState(undefined, true);
       } else {
         for (const c of codes) {
-          void broadcastBoardState(c);
+          void broadcastBoardState(c, true);
         }
       }
-    }, 500);
+    }, 2000);
   }
 });
 
@@ -108,7 +140,7 @@ async function runWithConcurrency<T>(
   await Promise.all(workers);
 }
 
-export async function broadcastBoardState(onlyCode?: string) {
+export async function broadcastBoardState(onlyCode?: string, onlyIfChanged = false) {
   if (sseClients.size === 0) return;
   try {
     const store = loadStationsStore();
@@ -127,6 +159,12 @@ export async function broadcastBoardState(onlyCode?: string) {
       const cfg = store.stations.find((s) => s.stationCode === code.toUpperCase());
       if (!cfg) return;
       const state = await buildDisplayBoardState(cfg);
+      const nextSig = buildBoardSignature(state);
+      const normalizedCode = code.toUpperCase();
+      if (onlyIfChanged && lastBroadcastSignatureByStation.get(normalizedCode) === nextSig) {
+        return;
+      }
+      lastBroadcastSignatureByStation.set(normalizedCode, nextSig);
       const payload = `data: ${JSON.stringify(state)}\n\n`;
       for (const res of clients) {
         safeWriteSse(res, payload);
@@ -152,7 +190,7 @@ export function startBoardBroadcastInterval() {
   }, 25_000);
 
   setInterval(() => {
-    void broadcastBoardState();
+    void broadcastBoardState(undefined, true);
   }, 120_000);
 
   // Keep station caches warm across all stations with bounded concurrency

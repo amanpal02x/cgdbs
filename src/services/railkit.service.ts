@@ -724,6 +724,15 @@ export async function fetchLiveAtStation(
   return data;
 }
 
+export function getLiveCacheSavedAt(
+  stationCode: string,
+  hours: 2 | 4 | 8 = 8
+): string | null {
+  const code = stationCode.trim().toUpperCase();
+  const entry = cache.get(`live:${code}:${hours}`);
+  return entry?.savedAt ? new Date(entry.savedAt).toISOString() : null;
+}
+
 export async function fetchStationTimetable(stationCode: string) {
   const code = stationCode.trim().toUpperCase();
   return cachedCall<any>(
