@@ -13,6 +13,7 @@ import {
   trainTimetableAtStation,
 } from 'railkit';
 import { DATA_DIR, ENV, SERVER_ENV_PATH } from '../config/env.js';
+import { BUILTIN_STATIONS } from '../config/station-directory.js';
 import {
   deleteRailkitCacheEntries,
   loadRailkitCacheFromDb,
@@ -284,7 +285,10 @@ async function cachedCall<T>(
           return res.data as T;
         } else {
           const errMsg = res?.error || 'RailKit request failed';
-          if (options.trackHealth !== false) {
+          const isQuotaOrAuthError = /limit|quota|429|unauthorized|invalid.*key|forbidden|401|403/i.test(
+            errMsg
+          );
+          if (options.trackHealth !== false || isQuotaOrAuthError) {
             health.status = 'ERROR';
             health.lastError = errMsg;
           }
@@ -295,7 +299,10 @@ async function cachedCall<T>(
         }
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);
-        if (options.trackHealth !== false) {
+        const isQuotaOrAuthError = /limit|quota|429|unauthorized|invalid.*key|forbidden|401|403/i.test(
+          errMsg
+        );
+        if (options.trackHealth !== false || isQuotaOrAuthError) {
           health.status = 'ERROR';
           health.lastError = errMsg;
         }
@@ -376,7 +383,24 @@ export function doesStationMatchDivision(
   return undefined;
 }
 
+let builtinDirectorySeeded = false;
+
 function hydrateLearnedFromCache() {
+  if (!builtinDirectorySeeded) {
+    builtinDirectorySeeded = true;
+    for (const entry of BUILTIN_STATIONS) {
+      const [code, name, division, railway] = entry;
+      if (!learnedStations.has(code)) {
+        learnedStations.set(code, {
+          code,
+          name,
+          division: division || undefined,
+          railway: railway || undefined,
+        });
+      }
+    }
+  }
+
   for (const [k, entry] of cache.entries()) {
     if (k.startsWith('station:') && entry.value && typeof entry.value === 'object') {
       const val = entry.value as {
@@ -391,11 +415,21 @@ function hydrateLearnedFromCache() {
         divisionName: val.divisionName,
         railway: val.railway,
       });
+    } else if (k.startsWith('stn-search:') && entry.value && typeof entry.value === 'object') {
+      const val = entry.value as { stations?: any[] };
+      const list = Array.isArray(val.stations) ? val.stations : [];
+      for (const item of list) {
+        rememberStation(item.code || item.stnCode, item.name || item.stnName, {
+          division: item.division,
+          divisionName: item.divisionName,
+          railway: item.railway,
+        });
+      }
     }
   }
 }
 
-export function getCachedStationSuggestions(limit = 12): StationSuggestion[] {
+export function getCachedStationSuggestions(limit = 16): StationSuggestion[] {
   hydrateLearnedFromCache();
   return Array.from(learnedStations.values())
     .sort((a, b) => a.name.localeCompare(b.name))
@@ -422,7 +456,12 @@ export async function searchStations(
     localMatches.map((s) => [s.code, { ...s }])
   );
 
-  if (/^[A-Za-z0-9]{1,5}$/.test(q) && (!merged.has(qUpper) || !merged.get(qUpper)?.division)) {
+  const needsDivisionMeta = Boolean(divisionCode || divisionName);
+  const needByCodeLookup =
+    /^[A-Za-z0-9]{2,5}$/.test(q) &&
+    (!merged.has(qUpper) || (needsDivisionMeta && !merged.get(qUpper)?.division));
+
+  if (needByCodeLookup) {
     const byCode = await fetchStationDetails(qUpper);
     if (byCode?.code && byCode?.name) {
       rememberStation(byCode.code, byCode.name, {
@@ -440,7 +479,7 @@ export async function searchStations(
     }
   }
 
-  if (q.length >= 2 && merged.size < 8) {
+  if (q.length >= 3 && merged.size < 6) {
     const remote = await cachedCall<any>(
       `stn-search:${qLower}`,
       30 * 24 * 60 * 60 * 1000,

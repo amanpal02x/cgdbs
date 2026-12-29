@@ -82,7 +82,7 @@ export async function handleQuickStationSearch(req: Request, res: Response) {
     }));
 
   const cachedRemote =
-    q.length >= 1 ? [] : getCachedStationSuggestions(12);
+    q.length >= 1 ? [] : getCachedStationSuggestions(16);
   const liveRemote = q.length >= 1 ? await searchStations(q) : [];
 
   const merged = new Map<
@@ -198,6 +198,7 @@ export async function handleQuickLaunchStation(req: Request, res: Response) {
   if (!existing && !stnInfo && fetchedTrains.length === 0 && !resolvedName) {
     res.status(404).json({
       error: `Could not verify station "${code}" from RailKit. Select a station from suggestions or verify your RAILKIT_API_KEY / internet connection.`,
+      apiHealth: getApiHealth(),
     });
     return;
   }
