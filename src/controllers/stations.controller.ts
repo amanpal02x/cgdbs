@@ -51,7 +51,7 @@ function normalizeRunningDays(raw: unknown): string | undefined {
     .join(', ');
 }
 
-function mapTimetableTrains(rawData: any, existing: StoppingTrainRecord[] = []): StoppingTrainRecord[] {
+export function mapTimetableTrains(rawData: any, existing: StoppingTrainRecord[] = []): StoppingTrainRecord[] {
   const rawList: any[] = Array.isArray(rawData?.trains) ? rawData.trains : [];
   const prevByNo = new Map(existing.map((t) => [t.trainNo, t]));
   const seen = new Set<string>();
@@ -233,7 +233,7 @@ function selectDiverseTrainsForRouteFetch(
   return selected;
 }
 
-async function enrichStationDirectionKnowledge(
+export async function enrichStationDirectionKnowledge(
   station: StationConfig,
   stnInfo?: any,
   fetchMissingRoutes = false,

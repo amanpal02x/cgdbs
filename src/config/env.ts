@@ -25,4 +25,7 @@ export const ENV = {
   JWT_TTL_SECONDS: Number(process.env.JWT_TTL_SECONDS || 7 * 24 * 60 * 60),
   CORS_ORIGIN: process.env.CORS_ORIGIN || '',
   RAILKIT_API_KEY: (process.env.RAILKIT_API_KEY || '').trim(),
+  LOCAL_STATION_QUICK_LAUNCH: /^(true|1|yes)$/i.test(
+    (process.env.LOCAL_STATION_QUICK_LAUNCH || '').trim()
+  ),
 };

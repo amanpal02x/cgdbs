@@ -395,6 +395,13 @@ function hydrateLearnedFromCache() {
   }
 }
 
+export function getCachedStationSuggestions(limit = 12): StationSuggestion[] {
+  hydrateLearnedFromCache();
+  return Array.from(learnedStations.values())
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .slice(0, limit);
+}
+
 export async function searchStations(
   query: string,
   divisionCode?: string,
